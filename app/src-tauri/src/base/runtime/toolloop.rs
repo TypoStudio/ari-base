@@ -251,7 +251,7 @@ pub(crate) async fn run_on(
             // The request's own cancel: the turn's, and the sink's when the reply goes round in
             // circles (`Repetition`).
             let request_cancel = Cancel::new();
-            let mut sink = Shown { events: &mut *events, text: String::new(), hold: closing, reads_written: turn.reads_written_calls, streamed: 0, held: false, repetition: Repetition::default(), stop: request_cancel.clone() };
+            let mut sink = Shown { events: &mut *events, text: String::new(), hold: closing, reads_written: turn.reads_written_calls, streamed: 0, held: false, repetition: Repetition::over(&request.messages), stop: request_cancel.clone() };
             let reply = {
                 let forward = async {
                     cancel.cancelled().await;
@@ -911,16 +911,42 @@ impl DeltaSink for Shown<'_> {
 /// ([`Repetition::SAME_LINE`] times for one line said again and again). Only units with two letters
 /// or more count, compared with their spacing and case folded, so a table's rule, a list of empty
 /// cells or a code block's braces never trip it; a list whose lines differ never does.
+///
+/// Nor does a list whose lines are rightly the same: a repetition is a circle only once it has come
+/// more times than its *allowance*, the smallest number of times any of its words occurs in the
+/// messages the request sent ([`Repetition::allowance`]). Every word of a line that reports data is
+/// in that data once per record, so ten records titled alike may be listed as ten equal lines, and
+/// an eleventh is the model going on past the data. A model talking to itself uses words the data
+/// does not hold that often. No margin is added: a repetition below the counts above is never a
+/// circle anyway.
 #[derive(Default)]
 struct Repetition {
+    /// The text of every message the request sent, lower-cased. Empty knows of no data: every
+    /// allowance is 0.
+    sent: String,
     /// The text not yet ended by a line break or a sentence's end.
     pending: String,
-    /// The last units, folded, with the byte offset in the reply where each ends.
+    /// The last [`Self::PERIOD`] units, folded, with the byte offset in the reply where each ends.
     units: std::collections::VecDeque<(String, usize)>,
+    /// For each period from 1 to [`Self::PERIOD`], the cycle of that many units the reply is in.
+    cycles: [Cycle; Self::PERIOD],
+    /// The run-on piece last found: where in the reply its run begins, its length and its allowance.
+    run: Option<(usize, usize, usize)>,
     /// Bytes of the reply seen so far.
     seen: usize,
     /// Where the kept text ends, once the reply was found going round.
     looped: Option<usize>,
+}
+
+/// Units that each equal the one a period before them, as far back as that holds.
+#[derive(Clone, Copy, Default)]
+struct Cycle {
+    /// How many units in a row did.
+    matches: usize,
+    /// Where the cycle's first time ends in the reply.
+    first_end: usize,
+    /// The allowance, once it was needed. It holds while the cycle lasts: its words do not change.
+    allowance: Option<usize>,
 }
 
 impl Repetition {
@@ -930,8 +956,6 @@ impl Repetition {
     const CYCLES: usize = 6;
     /// How many times one unit must come back to back.
     const SAME_LINE: usize = 8;
-    /// Units kept to look back over.
-    const KEPT: usize = Self::PERIOD * Self::CYCLES + 1;
     /// A run-on cycle — text said again with no line break or sentence end between, as Gemma 4's
     /// `call:thought{}<tool_call|>` written as text 8,192 tokens long: at most this many bytes…
     const RUN_PERIOD: usize = 200;
@@ -939,6 +963,38 @@ impl Repetition {
     const RUN_TIMES: usize = 12;
     /// …over this many bytes at least, so a laugh or a row of one mark is not a circle.
     const RUN_SPAN: usize = 120;
+
+    /// A watch over the reply to a request that sends `messages`.
+    fn over(messages: &[Message]) -> Self {
+        let mut sent = String::new();
+        let mut add = |text: &str| {
+            sent.push_str(&text.to_lowercase());
+            sent.push('\n');
+        };
+        for message in messages {
+            match message {
+                Message::User(text) | Message::Assistant { text, .. } => add(text),
+                Message::ToolResults(results) => results.iter().for_each(|result| add(&result.text)),
+            }
+        }
+        Self { sent, ..Self::default() }
+    }
+
+    /// How many times `texts` (lower-cased), said back to back, may come as a report of what was
+    /// sent: the smallest number of times any of their words occurs in `sent`. A word is a run of
+    /// letters and digits with two letters or more, counted wherever it stands, inside a longer word
+    /// too (Korean joins its particles to the word). 0 when there is no such word.
+    fn allowance<'t>(sent: &str, texts: impl Iterator<Item = &'t str>) -> usize {
+        if sent.is_empty() {
+            return 0;
+        }
+        texts
+            .flat_map(|text| text.split(|c: char| !c.is_alphanumeric()))
+            .filter(|word| word.chars().filter(|c| c.is_alphabetic()).count() >= 2)
+            .map(|word| sent.matches(word).count())
+            .min()
+            .unwrap_or(0)
+    }
 
     /// Takes the next piece of the reply; `Some(offset)` once it goes round in circles: the reply
     /// is worth keeping up to `offset` (the end of the cycle's first time).
@@ -965,11 +1021,7 @@ impl Repetition {
             if folded.chars().filter(|c| c.is_alphabetic()).count() < 2 {
                 continue;
             }
-            self.units.push_back((folded, self.seen));
-            if self.units.len() > Self::KEPT {
-                self.units.pop_front();
-            }
-            if let Some(at) = self.cycle() {
+            if let Some(at) = self.cycle(folded) {
                 self.looped = Some(at);
                 return self.looped;
             }
@@ -977,31 +1029,46 @@ impl Repetition {
         None
     }
 
-    /// Where the kept text ends when the last units are one short cycle said back to back.
-    fn cycle(&self) -> Option<usize> {
-        let n = self.units.len();
+    /// Takes the next unit, folded: where the kept text ends when the last units are one short cycle
+    /// said back to back, more times than its allowance.
+    fn cycle(&mut self, unit: String) -> Option<usize> {
+        let before = self.units.len();
+        for period in 1..=Self::PERIOD.min(before) {
+            let cycle = &mut self.cycles[period - 1];
+            if self.units[before - period].0 != unit {
+                *cycle = Cycle::default();
+                continue;
+            }
+            if cycle.matches == 0 {
+                cycle.first_end = self.units[before - 1].1;
+            }
+            cycle.matches += 1;
+        }
+        self.units.push_back((unit, self.seen));
+        if self.units.len() > Self::PERIOD {
+            self.units.pop_front();
+        }
         for period in 1..=Self::PERIOD {
-            let times = if period == 1 { Self::SAME_LINE } else { Self::CYCLES };
-            let span = period * times;
-            if n < span {
-                continue;
-            }
-            let start = n - span;
+            let least = if period == 1 { Self::SAME_LINE } else { Self::CYCLES };
+            let times = self.cycles[period - 1].matches / period + 1;
             // A cycle of two units or more is not one unit said again: that is `period == 1`'s.
-            if period > 1 && (1..period).all(|i| self.units[start + i].0 == self.units[start].0) {
+            if times < least || (period > 1 && self.cycles[0].matches >= period - 1) {
                 continue;
             }
-            if (start + period..n).all(|i| self.units[i].0 == self.units[i - period].0) {
-                return Some(self.units[start + period - 1].1);
+            let (sent, units) = (&self.sent, &self.units);
+            let cycle = &mut self.cycles[period - 1];
+            let allowance = *cycle.allowance.get_or_insert_with(|| Self::allowance(sent, units.iter().rev().take(period).map(|(unit, _)| unit.as_str())));
+            if times > allowance {
+                return Some(cycle.first_end);
             }
         }
         None
     }
 
     /// Where the kept text ends when the unit not yet ended is one short piece said back to back
-    /// [`Self::RUN_TIMES`] times — a piece with two letters or more, so a rule of dashes or a row of
-    /// braces never trips it. Looked at as the unit grows, every 16 bytes.
-    fn run_on(&self) -> Option<usize> {
+    /// [`Self::RUN_TIMES`] times, and more than its allowance — a piece with two letters or more, so a
+    /// rule of dashes or a row of braces never trips it. Looked at as the unit grows, every 16 bytes.
+    fn run_on(&mut self) -> Option<usize> {
         let bytes = self.pending.as_bytes();
         if bytes.len() < 2 * Self::RUN_TIMES || bytes.len() % 16 != 0 {
             return None;
@@ -1027,7 +1094,19 @@ impl Repetition {
                 while start > 0 && bytes[start - 1] == bytes[start - 1 + period] {
                     start -= 1;
                 }
-                return Some(begins + start + period);
+                // Its words are read from its first time, which begins where the run does: the tail
+                // may begin inside a word, or inside a character.
+                let allowance = match self.run {
+                    Some((at, length, allowance)) if (at, length) == (begins + start, period) => allowance,
+                    _ => {
+                        let piece = String::from_utf8_lossy(&bytes[start..start + period]).to_lowercase();
+                        let allowance = Self::allowance(&self.sent, std::iter::once(piece.as_str()));
+                        self.run = Some((begins + start, period, allowance));
+                        allowance
+                    }
+                };
+                let times = (bytes.len() - start) / period;
+                return (times > allowance).then_some(begins + start + period);
             }
         }
         None
@@ -2123,6 +2202,107 @@ mod tests {
         for text in [one_line, rule, braces, laugh, digits] {
             assert_eq!(feed(&text), None, "{text}");
         }
+    }
+
+    /// A list whose records share one title is reported whole: the right answer is the same line as
+    /// often as the data holds it, in the turn's own reply and in a sub-agent's.
+    #[tokio::test]
+    async fn a_list_of_records_with_the_same_title_is_reported_whole() {
+        let records: Vec<Value> = (0..10).map(|n| json!({ "id": n, "title": "제목 없음" })).collect();
+        let data = json!({ "items": records }).to_string();
+        let lines = vec!["- 제목 없음\n"; 10];
+        let whole = lines.concat();
+        for dialect in ALL {
+            let rig = self::rig().await;
+            rig.host.script("list_items", Script::Answer(Ok(ToolOutcome::plain(true, data.as_str()))));
+            rig.server.push(script::calls(dialect, "", &[("t1", "list_items", "{}")]));
+            rig.server.push(script::text(dialect, &lines));
+            let (outcome, seen) = rig.run(dialect, "list every title", &Cancel::new()).await;
+            assert_eq!(outcome.end, LoopEnd::Completed, "{dialect:?}");
+            assert_eq!(seen.text, whole, "{dialect:?}");
+
+            let mut rig = rig_again().await;
+            rig.subagents = true;
+            rig.host.script("list_items", Script::Answer(Ok(ToolOutcome::plain(true, data.as_str()))));
+            rig.server.push(script::calls(dialect, "", &[("t1", SUBAGENT_TOOL, LAUNCH)]));
+            rig.server.push(script::calls(dialect, "", &[("t2", "list_items", "{}")]));
+            rig.server.push(script::text(dialect, &lines));
+            rig.server.push(script::text(dialect, &["Ten, all untitled."]));
+            let (outcome, seen) = rig.run(dialect, "list every title", &Cancel::new()).await;
+            assert_eq!(outcome.end, LoopEnd::Completed, "{dialect:?}");
+            let report = &seen.results.last().expect("the launcher's result").1;
+            assert!(report.ok, "{dialect:?}: {}", report.text);
+            assert_eq!(report.text.matches("제목 없음").count(), 10, "{dialect:?}: {}", report.text);
+        }
+    }
+
+    /// Knowing nothing of the data, one title listed eight times is a circle.
+    #[test]
+    fn the_same_title_eight_times_is_a_circle_when_nothing_was_sent() {
+        let line = "- 제목 없음\n";
+        assert_eq!(Repetition::default().push(&line.repeat(Repetition::SAME_LINE - 1)), None);
+        assert_eq!(Repetition::default().push(&line.repeat(Repetition::SAME_LINE)), Some(line.len()));
+    }
+
+    /// The detector's answer to `text`, streamed in small pieces, when the request sent a prompt and
+    /// `data` as a tool's result.
+    fn circle_over(data: &str, text: &str) -> Option<usize> {
+        let mut watch = Repetition::over(&[
+            Message::User("List them.".into()),
+            Message::ToolResults(vec![ToolResult { call_id: "c1".into(), name: "list_items".into(), text: data.into(), is_error: false }]),
+        ]);
+        let chars: Vec<char> = text.chars().collect();
+        chars.chunks(3).find_map(|piece| watch.push(&piece.iter().collect::<String>()))
+    }
+
+    /// A line, a table's row or a short cycle of lines that reports data may come as often as the
+    /// data holds its words; once more is a circle, kept up to the end of its first time.
+    #[test]
+    fn a_repeated_line_is_a_circle_only_beyond_the_data_it_reports() {
+        let records = 12;
+        let data = "{\"title\":\"제목 없음\",\"by\":\"Mina Park\",\"at\":\"2026. 12. 17.\"}\n".repeat(records);
+        let first = "모두 적습니다.\n";
+        for cycle in ["- 제목 없음\n", "| 제목 없음 | 2026. 12. 17. |\n", "- 제목 없음\n  MINA PARK\n"] {
+            assert_eq!(circle_over(&data, &format!("{first}{}", cycle.repeat(records))), None, "{cycle}");
+            let kept = circle_over(&data, &format!("{first}{}", cycle.repeat(records + 1))).expect(cycle);
+            // The row's unit ends at its date's first full stop, the last unit with letters in it.
+            let end = cycle.find("2026. ").map_or(cycle.len(), |at| at + "2026. ".len());
+            assert_eq!(kept, first.len() + end, "{cycle}");
+        }
+        // A list that ended is not counted with the next one.
+        let twice = format!("{0}그리고 다음입니다.\n{0}", "- 제목 없음\n".repeat(records));
+        assert_eq!(circle_over(&data, &twice), None);
+    }
+
+    /// Data that holds a line's words only a few times, or only some of them, allows no more than
+    /// the detector does on its own.
+    #[test]
+    fn a_repeated_line_the_data_does_not_hold_that_often_is_still_a_circle() {
+        let line = "- 제목 없음\n";
+        for data in ["제목 없음\n".repeat(3), format!("{}없음", "제목\n".repeat(40))] {
+            assert_eq!(circle_over(&data, &line.repeat(Repetition::SAME_LINE - 1)), None);
+            assert_eq!(circle_over(&data, &line.repeat(Repetition::SAME_LINE)), Some(line.len()));
+        }
+        // A model talking to itself beside a long result.
+        let long = "{\"title\":\"제목 없음\",\"text\":\"I will write the list now\"}\n".repeat(500);
+        let same = "Wait, I'll write it now.\n";
+        assert_eq!(circle_over(&long, &same.repeat(Repetition::SAME_LINE)), Some(same.len()));
+        let two = "Wait, I'll write it now.\nActually, I'll write it.\n";
+        assert_eq!(circle_over(&long, &two.repeat(Repetition::CYCLES)), Some(two.len()));
+    }
+
+    /// The same titles on one line, with no break between them, follow the same rule.
+    #[test]
+    fn a_run_on_list_is_a_circle_only_beyond_the_data_it_reports() {
+        let records = 20;
+        let piece = "제목 없음, ";
+        let data = "{\"title\":\"제목 없음\"}\n".repeat(records);
+        assert_eq!(circle_over(&data, &format!("목록: {}", piece.repeat(records))), None);
+        assert!(circle_over("", &format!("목록: {}", piece.repeat(records))).is_some(), "a circle when the data is not known");
+        // Looked at every 16 bytes, so found a few pieces past the data's count. The run takes in the
+        // space before the first title.
+        let kept = circle_over(&data, &format!("목록: {}", piece.repeat(records + 10)));
+        assert_eq!(kept, Some("목록: 제목 없음,".len()));
     }
 
     /// A reply going round in circles is stopped while it streams: the turn fails with the plain
