@@ -8,6 +8,7 @@ Fork it, replace the sample notes screen with your own, and your app can work wi
 ## What's included
 
 - **Conversations with the agents people already have**: CLI agents such as Claude Code, Codex and Gemini CLI, an API key (Anthropic or OpenAI-compatible), Ollama, or the built-in model.
+- **A conversation window that shows the work**: each step the agent takes is a row you can open. A document it writes opens in a panel beside the conversation, and what a sub-agent did stays folded in the row that started it.
 - **Your app's own tools for the agent**: your feature gives the agent tools to work with. Every tool call goes through one gate, and changes wait for the person's approval.
 - **A sample app**: a small notes app with a list, search and Markdown editing. Ask the agent from any line of a note, and a small chat opens beside the window.
 - **Setup without a terminal**: when no agent is ready, a setup window offers the built-in model, the agents already on the computer, and Claude Code's install and sign-in.
@@ -24,10 +25,10 @@ The app's own screens in English, with made-up sample notes and conversations.
 |:-:|:-:|
 | ![Asking the agent from a line of a note: the small chat beside the notes window shows the change and waits for approval](docs/public/screenshots/02-ask-from-a-line.png) | ![The conversations window: the agent searches and reads notes, then saves the action items as a new note](docs/public/screenshots/03-conversations.png) |
 | **Ask from a line.** The agent edits the note from a small chat, and the change waits for approval. | **Conversations.** The agent works through the app's own tools and shows each step. |
-| ![Settings, AI agents: Claude Code, Codex, a built-in model, Ollama and an API account](docs/public/screenshots/04-ai-agents.png) | ![The setup window: the built-in model and the agents already on this computer](docs/public/screenshots/05-setup.png) |
-| **AI agents.** CLI agents on a subscription, an API key, Ollama, or the built-in model. | **Setup.** The built-in model, or an agent already on this computer, in one press. |
-
-![The same notes and small chat in dark mode](docs/public/screenshots/06-ask-from-a-line-dark.png)
+| ![A conversation with a sub-agent's work folded in one row, and the summary the agent wrote open in a panel beside it](docs/public/screenshots/07-documents.png) | ![Settings, AI agents: Claude Code, Codex, a built-in model, Ollama and an API account](docs/public/screenshots/04-ai-agents.png) |
+| **Documents.** What the agent writes opens beside the conversation, and a sub-agent's work stays in one row. | **AI agents.** CLI agents on a subscription, an API key, Ollama, or the built-in model. |
+| ![The setup window: the built-in model and the agents already on this computer](docs/public/screenshots/05-setup.png) | ![The same notes and small chat in dark mode](docs/public/screenshots/06-ask-from-a-line-dark.png) |
+| **Setup.** The built-in model, or an agent already on this computer, in one press. | **Dark mode.** The same notes and small chat. |
 
 ## Built-in model
 
@@ -39,6 +40,7 @@ It runs on llama.cpp (`b13409`, with the Vulkan engine on Windows x64), and on A
 - **Several models at once**: each model runs in its own sandboxed server, as many as memory allows. When memory runs short, the model used longest ago stops first.
 - **Long conversations**: a model runs with a 64K or 32K token context when the model and memory allow it. A request that is still too long is shortened to fit and sent again, and the saved conversation stays whole.
 - **Coding in a work folder**: when a conversation has a work folder, the model can list, search, read, edit and write its files and run commands. Edits and commands follow the conversation's permission mode. On macOS, commands run in a sandbox that guards against accidents.
+- **Sub-agents**: the model can hand a separate piece of work to a sub-agent, which starts with a fresh context, uses the same tools under the same approvals, and reports back. An API-key or Ollama model with tools can do this too.
 - **Less memory, quicker restarts**: the KV cache is kept in 8 bits, about half the memory of 16 bits. A conversation taken up again, even after a restart, loads its saved state instead of reading its history again. On a 26B model on an M5 Pro, a 4,800-token conversation started answering in 0.46 s instead of 4.7 s.
 
 ## Status
