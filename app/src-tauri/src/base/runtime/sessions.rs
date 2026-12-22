@@ -651,6 +651,10 @@ struct Entry {
     /// The Claude Code version a confined launch verified before any prompt; its `init` must say
     /// the same.
     verified: Option<&'static str>,
+    /// stream-json only. How many sub-agents the CLI is running in the background
+    /// ([`background_agents`]): while any is, a `result` does not end the turn. Cleared when the
+    /// CLI says it is idle, on an interrupt and when the child ends.
+    background_agents: usize,
 }
 
 impl Entry {
@@ -671,6 +675,7 @@ impl Entry {
             mcp_alias: None,
             confined: false,
             verified: None,
+            background_agents: 0,
         }
     }
 }
@@ -2875,9 +2880,40 @@ async fn apply_event(
                 })
                 .await
         }
+        // Claude Code's agent can start sub-agents that run in the background and outlive its
+        // answer: its `result` comes while they still work, and their report starts a turn of the
+        // CLI's own. Held open until they are done, the person sees one turn — the launch, the
+        // sub-agents' work, the answer that uses it — with its stop button, instead of a turn that
+        // ends and opens again by itself.
+        "system" if value.get("subtype").and_then(|v| v.as_str()) == Some("background_tasks_changed") => {
+            let agents = background_agents(value);
+            if let Some(e) = store.inner.lock().await.get_mut(key) {
+                e.background_agents = agents;
+            }
+            None
+        }
+        // The CLI's own word that nothing more is coming (Claude Code 2.1.332 sends it after the
+        // last `result`). Whatever was counted, the turn is over.
+        "system"
+            if value.get("subtype").and_then(|v| v.as_str()) == Some("session_state_changed")
+                && value.get("state").and_then(|v| v.as_str()) == Some("idle") =>
+        {
+            let mut g = store.inner.lock().await;
+            match g.get_mut(key) {
+                Some(e) => {
+                    e.background_agents = 0;
+                    (e.meta.status == SessionStatus::Running).then(|| {
+                        e.meta.status = SessionStatus::Idle;
+                        e.meta.clone()
+                    })
+                }
+                None => None,
+            }
+        }
         "result" => {
             let usage = context_usage(value);
             let model = reported_model(value);
+            let held = store.inner.lock().await.get(key).is_some_and(|e| e.background_agents > 0);
             store
                 .update(key, |s| {
                     if native_id.is_some() {
@@ -2894,7 +2930,9 @@ async fn apply_event(
                             s.context_window = window;
                         }
                     }
-                    s.status = SessionStatus::Idle;
+                    if !held {
+                        s.status = SessionStatus::Idle;
+                    }
                 })
                 .await
         }
@@ -2908,8 +2946,12 @@ async fn apply_event(
         // The CLI can start a turn on its own — after a background Bash or agent finishes, it
         // carries on without a prompt from us. Only `send_*_prompt` set Running, so that turn ran
         // under an Idle record: no `turn.started`, no stop button, the input read "waiting".
-        // Output arriving while Idle means a turn is in flight.
-        "assistant" | "stream_event" => {
+        // Output arriving while Idle means a turn is in flight — the main agent's output: a
+        // sub-agent's (a line with a `parent_tool_use_id`) can trail in after an interrupt stopped
+        // it, and no `result` would ever end a turn it opened.
+        "assistant" | "stream_event"
+            if value.get("parent_tool_use_id").and_then(|v| v.as_str()).is_none_or(str::is_empty) =>
+        {
             let mut g = store.inner.lock().await;
             match g.get_mut(key) {
                 Some(e) if e.meta.status == SessionStatus::Idle => {
@@ -2926,6 +2968,22 @@ async fn apply_event(
         // reaches disk as soon as the CLI reports it.
         emit_and_persist(ctx, store, &s).await;
     }
+}
+
+/// How many entries of a `system`/`background_tasks_changed` line (the CLI's whole list of
+/// background tasks, checked against Claude Code 2.1.332) are sub-agents: `task_type` `local_agent`
+/// or `local_workflow`. Never `local_bash`: a background dev server never ends, and would hold the
+/// turn open for ever.
+fn background_agents(value: &serde_json::Value) -> usize {
+    value
+        .get("tasks")
+        .and_then(|v| v.as_array())
+        .map_or(0, |tasks| {
+            tasks
+                .iter()
+                .filter(|task| matches!(task.get("task_type").and_then(|v| v.as_str()), Some("local_agent" | "local_workflow")))
+                .count()
+        })
 }
 
 /// The permission mode the CLI says it is in, in the form the record keeps.
@@ -3038,6 +3096,9 @@ fn spawn_supervisor(
         }
         let failed = exit.map(|st| !st.success()).unwrap_or(false);
         let exit_code = exit.and_then(|st| st.code());
+        if let Some(e) = store.inner.lock().await.get_mut(&key) {
+            e.background_agents = 0;
+        }
         if let Some(s) = store
             .update(&key, |s| {
                 s.pid = None;
@@ -3162,6 +3223,12 @@ pub async fn interrupt(
         .sender(&key)
         .await
         .ok_or_else(|| format!("session not found: {id}"))?;
+    // A stop is a stop, whatever sub-agents were counted: the turn ends with what the interrupt
+    // brings — a `result` mid-answer, or (Claude Code 2.1.332, stopped after its `result` while a
+    // sub-agent worked) the sub-agent killed and `session_state_changed: idle`.
+    if let Some(e) = store.inner.lock().await.get_mut(&key) {
+        e.background_agents = 0;
+    }
     let msg = match meta.protocol {
         Protocol::StreamJson => serde_json::json!({
             "type": "control_request",
@@ -4065,6 +4132,117 @@ mod tests {
         // A child that is gone stays gone; stray output does not revive it.
         apply_event(&ctx, &store, &SessionKey::new(A, "sb"), &assistant).await;
         assert_eq!(status_of("sb").await, SessionStatus::Exited);
+    }
+
+    /// Lines of Claude Code's stream-json, fed in order; the session's status after each.
+    async fn statuses_after(ctx: &InMemoryRuntimeContext, store: &SessionStore, key: &SessionKey, lines: &[serde_json::Value]) -> Vec<SessionStatus> {
+        let mut seen = Vec::new();
+        for line in lines {
+            apply_event(ctx, store, key, line).await;
+            seen.push(store.get_by_key(key).await.expect("session").status);
+        }
+        seen
+    }
+
+    fn tasks(types: &[&str]) -> serde_json::Value {
+        let tasks: Vec<serde_json::Value> = types.iter().map(|t| serde_json::json!({ "task_id": "a1", "task_type": t, "description": "Read two files" })).collect();
+        serde_json::json!({ "type": "system", "subtype": "background_tasks_changed", "tasks": tasks })
+    }
+
+    fn said(parent: Option<&str>) -> serde_json::Value {
+        serde_json::json!({ "type": "assistant", "parent_tool_use_id": parent, "message": { "content": [{ "type": "text", "text": "…" }] } })
+    }
+
+    /// Claude Code 2.1.332's order for a sub-agent started in the background, as captured: the
+    /// main agent's `result` comes while the sub-agent still works, and a second turn the CLI starts
+    /// by itself answers with its report. One turn holds it all, and it ends with the last `result`.
+    #[tokio::test]
+    async fn a_result_while_sub_agents_work_keeps_the_turn_open_until_they_are_done() {
+        let ctx = InMemoryRuntimeContext::new();
+        let store = store_with(vec![session_on(A, "sa")]).await;
+        let key = SessionKey::new(A, "sa");
+        store.update(&key, |s| s.status = SessionStatus::Running).await;
+        let launcher = serde_json::json!({ "type": "assistant", "parent_tool_use_id": null,
+            "message": { "content": [{ "type": "tool_use", "id": "toolu_L", "name": "Agent", "input": { "description": "Read two files", "prompt": "…" } }] } });
+        let receipt = serde_json::json!({ "type": "user", "parent_tool_use_id": null, "tool_use_result": { "isAsync": true, "status": "async_launched" },
+            "message": { "content": [{ "type": "tool_result", "tool_use_id": "toolu_L", "content": "Async agent launched successfully." }] } });
+        let nested_call = serde_json::json!({ "type": "assistant", "parent_tool_use_id": "toolu_L",
+            "message": { "content": [{ "type": "tool_use", "id": "toolu_R", "name": "Read", "input": { "file_path": "a.txt" } }] } });
+        let nested_result = serde_json::json!({ "type": "user", "parent_tool_use_id": "toolu_L",
+            "message": { "content": [{ "type": "tool_result", "tool_use_id": "toolu_R", "content": "alpha" }] } });
+        let notification = serde_json::json!({ "type": "system", "subtype": "task_notification", "tool_use_id": "toolu_L", "status": "completed", "summary": "alpha" });
+        use SessionStatus::{Idle, Running};
+        let seen = statuses_after(&ctx, &store, &key, &[
+            launcher,
+            tasks(&["local_agent"]),
+            serde_json::json!({ "type": "system", "subtype": "task_started", "tool_use_id": "toolu_L", "task_type": "local_agent" }),
+            receipt,
+            nested_call,
+            nested_result,
+            said(None),
+            serde_json::json!({ "type": "result", "subtype": "success" }),
+            said(Some("toolu_L")),
+            serde_json::json!({ "type": "system", "subtype": "task_updated", "patch": { "status": "completed" } }),
+            notification,
+            tasks(&[]),
+            serde_json::json!({ "type": "system", "subtype": "init", "session_id": "n1" }),
+            said(None),
+            serde_json::json!({ "type": "result", "subtype": "success", "origin": { "kind": "task-notification" } }),
+            serde_json::json!({ "type": "system", "subtype": "session_state_changed", "state": "idle" }),
+        ])
+        .await;
+        assert_eq!(seen, [Running, Running, Running, Running, Running, Running, Running, Running, Running, Running, Running, Running, Running, Running, Idle, Idle]);
+    }
+
+    /// A `result` with no sub-agent at work ends the turn at once, as it always did — and a
+    /// background shell (a dev server that never ends) does not count as one.
+    #[tokio::test]
+    async fn a_result_with_no_sub_agent_or_only_a_background_shell_ends_the_turn() {
+        let ctx = InMemoryRuntimeContext::new();
+        let store = store_with(vec![session_on(A, "sa")]).await;
+        let key = SessionKey::new(A, "sa");
+        for before in [Vec::new(), vec![tasks(&["local_bash"])], vec![tasks(&["local_agent"]), tasks(&[])]] {
+            store.update(&key, |s| s.status = SessionStatus::Running).await;
+            let mut lines = before;
+            lines.push(serde_json::json!({ "type": "result", "subtype": "success" }));
+            let seen = statuses_after(&ctx, &store, &key, &lines).await;
+            assert_eq!(seen.last(), Some(&SessionStatus::Idle), "{lines:?}");
+        }
+    }
+
+    /// A turn held open for a sub-agent is never left running: the CLI's `idle` ends it (what a stop
+    /// after the main agent's `result` brings — Claude Code 2.1.332 kills the sub-agent and says
+    /// `idle`, with no `result`), an interrupt makes the `result` it brings end it, and a stopped
+    /// sub-agent's late output does not open a turn again.
+    #[tokio::test]
+    async fn a_held_turn_ends_on_idle_on_an_interrupt_and_stays_ended() {
+        use SessionStatus::{Idle, Running};
+        let ctx = InMemoryRuntimeContext::new();
+        let store = store_with(vec![session_on(A, "sa")]).await;
+        let key = SessionKey::new(A, "sa");
+        let held = [tasks(&["local_agent"]), serde_json::json!({ "type": "result", "subtype": "success" })];
+
+        store.update(&key, |s| s.status = Running).await;
+        assert_eq!(statuses_after(&ctx, &store, &key, &held).await, [Running, Running]);
+        let seen = statuses_after(&ctx, &store, &key, &[
+            serde_json::json!({ "type": "system", "subtype": "task_notification", "tool_use_id": "toolu_L", "status": "stopped" }),
+            serde_json::json!({ "type": "system", "subtype": "session_state_changed", "state": "idle" }),
+            said(Some("toolu_L")),
+        ])
+        .await;
+        assert_eq!(seen, [Running, Idle, Idle], "the CLI's idle ends it; a sub-agent's late line opens nothing");
+
+        // An interrupt while the sub-agent is still counted: the `result` it brings ends the turn.
+        store.update(&key, |s| s.status = Running).await;
+        let (tx, mut sent) = mpsc::unbounded_channel();
+        store.inner.lock().await.get_mut(&key).expect("entry").stdin_tx = Some(tx);
+        assert_eq!(statuses_after(&ctx, &store, &key, &held[..1]).await, [Running]);
+        interrupt(&store, A, "sa").await.expect("interrupt");
+        assert!(sent.recv().await.is_some_and(|line| line.contains("interrupt")));
+        let seen = statuses_after(&ctx, &store, &key, &[serde_json::json!({ "type": "result", "subtype": "error_during_execution" })]).await;
+        assert_eq!(seen, [Idle]);
+        // The main agent's own output still opens a turn the CLI started by itself.
+        assert_eq!(statuses_after(&ctx, &store, &key, &[said(None)]).await, [Running]);
     }
 
     /// The transcript, prompts and working directory of another server's session were readable

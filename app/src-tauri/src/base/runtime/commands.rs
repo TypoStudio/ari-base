@@ -3071,6 +3071,7 @@ impl CommandBackend for RuntimeBackend {
                                 // as the app's; the runner gets `text` below all the same.
                                 text_delta: prompt.shown.clone().unwrap_or_else(|| prompt.text.clone()),
                                 from_app: prompt.shown.is_some(),
+                                parent_tool_use_id: None,
                             }),
                         )
                         .map_err(|e| e.to_string())?;

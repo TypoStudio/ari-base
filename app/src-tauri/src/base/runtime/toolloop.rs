@@ -68,11 +68,20 @@ pub(crate) struct LoopTurn<'a> {
     /// turn fails — at most [`RETRIED_STEPS`] steps a turn, and nothing of the failed attempt run
     /// or kept.
     pub retries_failed_steps: bool,
+    /// Whether the model may start a sub-agent: the loop's own tool [`SUBAGENT_TOOL`], offered
+    /// after the host's when there is at least one host tool and the host has none of that name.
+    /// Never for a sub-agent itself (depth 1), nor in a conversation held to the app's tools.
+    pub subagents: bool,
 }
 
 /// Where the loop reports as it goes. The loop records nothing itself.
 pub(crate) trait LoopEvents: Send {
     fn delta(&mut self, text: &str);
+    /// Text a sub-agent wrote, under the call that started it (`parent`). Not the answer.
+    fn subagent_delta(&mut self, parent: &str, text: &str) {
+        let _ = (parent, text);
+        self.alive();
+    }
     fn tool_call(&mut self, call: &ToolCallShown);
     fn tool_result(&mut self, tool_use_id: &str, outcome: &ToolOutcome);
     /// Messages to append to the stored history, in order, as the turn proceeds.
@@ -123,6 +132,11 @@ const SHOWN_RESULT_CHARS: usize = 8_000;
 /// read for one (rule 3, S-13) — except the built-in model's (`LoopTurn::reads_written_calls`, an
 /// accepted risk: `written_calls`), whose written calls then go through the same checks and gate. A result travels only as a [`Message::ToolResults`] the dialect
 /// writes as the vendor's own structure.
+///
+/// A `run_subagent` call ([`LoopTurn::subagents`]) runs a sub-agent in its place: this same loop,
+/// with an empty history, the call's `prompt`, the same gate and caller, its own budget and none of
+/// this tool, on what is left of the turn's time. Its final text is the call's result; nothing else
+/// of it is kept.
 pub(crate) async fn run(
     dialect: &dyn ChatDialect,
     gate: &dyn ToolAccess,
@@ -132,9 +146,36 @@ pub(crate) async fn run(
     events: &mut dyn LoopEvents,
     cancel: &Cancel,
 ) -> LoopOutcome {
+    let mut clock = TurnClock::start(Instant::now());
+    run_on(dialect, gate, turn, history, prompt, events, cancel, &mut clock).await
+}
+
+/// [`run`] on a clock that may already have counted part of the turn — a sub-agent's, which spends
+/// what its turn has left. `clock` is the turn's when this returns.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_on(
+    dialect: &dyn ChatDialect,
+    gate: &dyn ToolAccess,
+    turn: &LoopTurn<'_>,
+    history: Vec<Message>,
+    prompt: &str,
+    events: &mut dyn LoopEvents,
+    cancel: &Cancel,
+    clock: &mut TurnClock,
+) -> LoopOutcome {
     let caller = ToolCaller { origin: turn.origin, conversation_id: turn.conversation_id, turn_id: turn.turn_id, path: CallPath::Loop, principal: None };
     let mut offered: Vec<ToolSpec> = if turn.offer_tools { gate.list(&caller).await } else { Vec::new() };
     offered.truncate(limits::TOOLS_OFFERED);
+    // The sub-agent tool comes after the host's and never in place of one: a host that lists the
+    // name keeps it, and a list with nothing on it gets none (a sub-agent with no tools is pointless).
+    let subagent_offered = turn.subagents && !offered.is_empty() && !offered.iter().any(|t| t.name.as_str() == SUBAGENT_TOOL);
+    if subagent_offered {
+        offered.truncate(limits::TOOLS_OFFERED - 1);
+        offered.push(subagent_spec());
+    }
+    let mut subagents_started = 0u32;
+    // A sub-agent spent the turn's time: the step's other calls are not run, and the turn ends.
+    let mut out_of_time = false;
 
     let mut messages = history;
     let user = Message::User(prompt.to_string());
@@ -142,7 +183,6 @@ pub(crate) async fn run(
     // Kept only once something answers it, so a failed first request leaves the history as it was.
     let mut unsaved = vec![user];
     let mut budget = if turn.coding { TurnBudget::coding() } else { TurnBudget::new() };
-    let mut clock = TurnClock::start(Instant::now());
     let mut usage = Usage::default();
     let mut step = 0u32;
     // The pictures the last step's tools answered with: sent with the requests that answer that
@@ -437,14 +477,19 @@ pub(crate) async fn run(
         for call in reply.calls {
             let tool_use_id = mint_id();
             let (input, input_truncated) = shown_input(&call.arguments);
+            let starts_subagent = subagent_offered && call.name == SUBAGENT_TOOL;
             events.tool_call(&ToolCallShown {
                 tool_use_id: tool_use_id.clone(),
                 name: limits::clip(&call.name, 128).0,
                 input,
                 input_truncated,
+                parent: None,
+                subagent: starts_subagent,
             });
             let outcome = if cancel.is_cancelled() {
                 Refusal::Cancelled.outcome()
+            } else if out_of_time {
+                Refusal::TimedOut.outcome()
             } else if let Some(why) = unreadable.get(&call.id) {
                 // A call written as text that could not be read: a failed call, never run.
                 let refusal = Refusal::ArgumentsNotJson(why.clone());
@@ -463,6 +508,21 @@ pub(crate) async fn run(
                         Err(refusal) => {
                             budget.record(Some(&refusal));
                             refusal.outcome()
+                        }
+                        Ok(_) if starts_subagent && subagents_started == limits::SUBAGENTS_PER_TURN => {
+                            let refusal = Refusal::TooManySubagents;
+                            budget.record(Some(&refusal));
+                            budget.record_answer(&call.name, false, &refusal.text());
+                            refusal.outcome()
+                        }
+                        Ok(arguments) if starts_subagent => {
+                            subagents_started += 1;
+                            let (answered, child) = subagent(dialect, gate, turn, &arguments, &tool_use_id, events, cancel, clock).await;
+                            usage += child.usage;
+                            out_of_time = child.end == LoopEnd::OutOfTime;
+                            budget.record(None);
+                            budget.record_answer(&call.name, answered.ok, &answered.text);
+                            answered
                         }
                         Ok(arguments) => {
                             // A call may wait on a person's approval; that wait is not turn time.
@@ -503,6 +563,153 @@ pub(crate) async fn run(
         if cancel.is_cancelled() {
             return LoopOutcome { end: LoopEnd::Interrupted, usage };
         }
+        if out_of_time {
+            return LoopOutcome { end: LoopEnd::OutOfTime, usage };
+        }
+    }
+}
+
+/// The loop's own tool that starts a sub-agent ([`LoopTurn::subagents`]).
+pub(crate) const SUBAGENT_TOOL: &str = "run_subagent";
+
+/// What the model is told of [`SUBAGENT_TOOL`]. Short: small local models read it too.
+const SUBAGENT_DESCRIPTION: &str = "Start a sub-agent: a fresh copy of you with the same tools and none of this conversation. \
+     It does one task by itself, and its final message comes back as this call's result — the person does not see it \
+     unless you tell them. Use it for a self-contained piece of work that takes many tool calls and whose details you \
+     do not need, such as searching a large folder or checking one part while you work on another. Do not use it for \
+     what a few tool calls would do, to read a file you can name, or for the step you need next: do those yourself. \
+     It knows only what `prompt` says, so say exactly what to do, what you already know, whether it may change files, \
+     and what to report back.";
+
+/// The paragraph a sub-agent's system text gets after its turn's.
+const SUBAGENT_SYSTEM: &str = "You are a sub-agent another agent started for one task. No person reads your messages. \
+     Do the task with your tools, then answer once with the result that agent asked for: what you found or did, the \
+     file paths that matter, and anything you could not do. Do not ask questions — decide, and say what you assumed.";
+
+/// [`SUBAGENT_TOOL`] as offered, admitted like any host's tool so its schema is checked the same way.
+fn subagent_spec() -> ToolSpec {
+    let schema = serde_json::json!({ "type": "object", "properties": {
+        "description": { "type": "string", "minLength": 1, "description": "3–6 words saying what it does, shown to the person." },
+        "prompt": { "type": "string", "minLength": 1, "description": "The task." }
+    }, "required": ["description", "prompt"], "additionalProperties": false });
+    ToolSpec::admit(SUBAGENT_TOOL, SUBAGENT_DESCRIPTION, &schema, false).expect("the sub-agent tool is inside the schema subset")
+}
+
+/// Runs one sub-agent for the `run_subagent` call `launcher` and answers that call: its final text,
+/// or why there is none. The sub-agent is [`run_on`] again — the same dialect, model, gate and caller,
+/// so every write it makes is asked about as the turn's own are — on what is left of `clock`, which
+/// counts its time when it returns. What it shows goes out under `launcher`; what it keeps goes
+/// nowhere.
+#[allow(clippy::too_many_arguments)]
+async fn subagent(
+    dialect: &dyn ChatDialect,
+    gate: &dyn ToolAccess,
+    turn: &LoopTurn<'_>,
+    arguments: &Map<String, Value>,
+    launcher: &str,
+    events: &mut dyn LoopEvents,
+    cancel: &Cancel,
+    clock: &mut TurnClock,
+) -> (ToolOutcome, LoopOutcome) {
+    let prompt = arguments.get("prompt").and_then(Value::as_str).unwrap_or_default();
+    let child = LoopTurn {
+        origin: turn.origin,
+        conversation_id: turn.conversation_id,
+        turn_id: turn.turn_id,
+        model: turn.model,
+        system: format!("{}\n\n{SUBAGENT_SYSTEM}", turn.system),
+        max_output_tokens: turn.max_output_tokens,
+        offer_tools: turn.offer_tools,
+        pictures: &[],
+        takes_pictures: turn.takes_pictures,
+        window_key: turn.window_key,
+        coding: turn.coding,
+        reads_written_calls: turn.reads_written_calls,
+        retries_failed_steps: turn.retries_failed_steps,
+        subagents: false,
+    };
+    let mut shown = Nested { events, parent: launcher.to_string(), last: None, said: String::new() };
+    let mut child_clock = TurnClock::continued(Instant::now(), clock.used(Instant::now()));
+    let outcome = run_nested(dialect, gate, &child, prompt, &mut shown, cancel, &mut child_clock).await;
+    *clock = TurnClock::continued(Instant::now(), child_clock.used(Instant::now()));
+    let answered = match &outcome.end {
+        LoopEnd::Completed => match shown.last.take() {
+            Some(report) if !report.trim().is_empty() => limits::bound_result(true, &report),
+            _ => limits::bound_result(false, "The sub-agent finished without a report."),
+        },
+        LoopEnd::Failed { error, .. } => {
+            let mut text = format!("The sub-agent stopped: {}.", error.message().trim_end_matches('.'));
+            if !shown.said.trim().is_empty() {
+                text.push_str("\n\nWhat it had reported so far:\n");
+                text.push_str(&shown.said);
+            }
+            limits::bound_result(false, &text)
+        }
+        LoopEnd::Interrupted => Refusal::Cancelled.outcome(),
+        LoopEnd::OutOfTime => limits::bound_result(false, "The sub-agent ran out of the turn's time."),
+    };
+    (answered, outcome)
+}
+
+/// [`run_on`] for a sub-agent, boxed: the loop runs itself.
+fn run_nested<'a>(
+    dialect: &'a dyn ChatDialect,
+    gate: &'a dyn ToolAccess,
+    turn: &'a LoopTurn<'a>,
+    prompt: &'a str,
+    events: &'a mut dyn LoopEvents,
+    cancel: &'a Cancel,
+    clock: &'a mut TurnClock,
+) -> futures::future::BoxFuture<'a, LoopOutcome> {
+    Box::pin(run_on(dialect, gate, turn, Vec::new(), prompt, events, cancel, clock))
+}
+
+/// A sub-agent's events onto its turn's, under the call that started it. Its history is not kept:
+/// only its last message is read, as its report.
+struct Nested<'e> {
+    events: &'e mut dyn LoopEvents,
+    parent: String,
+    /// The text of the last message it kept, when that message called nothing — its report.
+    last: Option<String>,
+    /// The last text it wrote at all, for a sub-agent that stopped before it reported.
+    said: String,
+}
+
+impl LoopEvents for Nested<'_> {
+    fn delta(&mut self, text: &str) {
+        self.events.subagent_delta(&self.parent, text);
+    }
+
+    fn subagent_delta(&mut self, _parent: &str, text: &str) {
+        self.events.subagent_delta(&self.parent, text);
+    }
+
+    fn tool_call(&mut self, call: &ToolCallShown) {
+        let mut call = call.clone();
+        call.parent = Some(self.parent.clone());
+        self.events.tool_call(&call);
+    }
+
+    fn tool_result(&mut self, tool_use_id: &str, outcome: &ToolOutcome) {
+        self.events.tool_result(tool_use_id, outcome);
+    }
+
+    fn keep(&mut self, messages: &[Message]) {
+        for message in messages {
+            self.last = match message {
+                Message::Assistant { text, calls } => {
+                    if !text.trim().is_empty() {
+                        self.said = text.clone();
+                    }
+                    calls.is_empty().then(|| text.clone())
+                }
+                _ => None,
+            };
+        }
+    }
+
+    fn alive(&mut self) {
+        self.events.alive();
     }
 }
 
@@ -1291,11 +1498,16 @@ mod tests {
         results: Vec<(String, ToolOutcome)>,
         kept: Vec<Message>,
         alive: usize,
+        /// Text a sub-agent wrote, with the call that started it.
+        nested: Vec<(String, String)>,
     }
 
     impl LoopEvents for Seen {
         fn delta(&mut self, text: &str) {
             self.text.push_str(text);
+        }
+        fn subagent_delta(&mut self, parent: &str, text: &str) {
+            self.nested.push((parent.to_string(), text.to_string()));
         }
         fn tool_call(&mut self, call: &ToolCallShown) {
             self.calls.push(call.clone());
@@ -1326,6 +1538,8 @@ mod tests {
         reads_written_calls: bool,
         /// What [`LoopTurn::retries_failed_steps`] says in the rig's turns.
         retries_failed_steps: bool,
+        /// What [`LoopTurn::subagents`] says in the rig's turns.
+        subagents: bool,
     }
 
     fn item_schema() -> Value {
@@ -1350,6 +1564,7 @@ mod tests {
             takes_pictures: true,
             reads_written_calls: false,
             retries_failed_steps: false,
+            subagents: false,
             window_key: {
                 static RIGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 format!("rig\u{1f}{}", RIGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
@@ -1363,6 +1578,10 @@ mod tests {
         }
 
         async fn run_with(&self, dialect: Dialect, history: Vec<Message>, prompt: &str, offer_tools: bool, cancel: &Cancel) -> (LoopOutcome, Seen) {
+            self.run_on_clock(dialect, history, prompt, offer_tools, cancel, &mut TurnClock::start(Instant::now())).await
+        }
+
+        async fn run_on_clock(&self, dialect: Dialect, history: Vec<Message>, prompt: &str, offer_tools: bool, cancel: &Cancel, clock: &mut TurnClock) -> (LoopOutcome, Seen) {
             let turn = LoopTurn {
                 origin: ORIGIN,
                 conversation_id: &self.conversation,
@@ -1377,10 +1596,11 @@ mod tests {
                 coding: false,
                 reads_written_calls: self.reads_written_calls,
                 retries_failed_steps: self.retries_failed_steps,
+                subagents: self.subagents,
             };
             let mut seen = Seen::default();
             let http = HttpDialect::new(dialect, &self.server.base_url(), Some("k")).with_silence(Duration::from_secs(5));
-            let outcome = run(&http, &self.gate, &turn, history, prompt, &mut seen, cancel).await;
+            let outcome = run_on(&http, &self.gate, &turn, history, prompt, &mut seen, cancel, clock).await;
             (outcome, seen)
         }
 
@@ -2300,5 +2520,207 @@ mod tests {
         let second = &rig.bodies()[1];
         assert_eq!(second["messages"][1]["content"][0]["id"], "toolu_vendor");
         assert_eq!(second["messages"][2]["content"][0]["tool_use_id"], "toolu_vendor");
+    }
+
+    fn tool_names(body: &Value) -> Vec<String> {
+        body["tools"].as_array().map_or(Vec::new(), |tools| tools.iter().filter_map(|t| t["name"].as_str().map(str::to_string)).collect())
+    }
+
+    const LAUNCH: &str = r#"{"description":"Find the title","prompt":"Search the items for the title and report it."}"#;
+
+    /// `run_subagent` is the loop's own tool: offered after the host's only when the turn allows
+    /// sub-agents and the host lists something, never when the host has a tool of that name (the
+    /// host's is called), and never to the sub-agent itself.
+    #[tokio::test]
+    async fn the_sub_agent_tool_is_offered_only_when_allowed_and_beside_a_host_tool() {
+        let dialect = Dialect::Anthropic;
+        // Not allowed: not offered.
+        let rig = rig().await;
+        rig.server.push(script::text(dialect, &["ok"]));
+        rig.run(dialect, "go", &Cancel::new()).await;
+        assert_eq!(tool_names(&rig.bodies()[0]), ["add_item", "list_items"]);
+        // Allowed: after the host's.
+        let mut rig = rig_again().await;
+        rig.subagents = true;
+        rig.server.push(script::text(dialect, &["ok"]));
+        rig.run(dialect, "go", &Cancel::new()).await;
+        assert_eq!(tool_names(&rig.bodies()[0]), ["add_item", "list_items", SUBAGENT_TOOL]);
+        let declared = &rig.bodies()[0]["tools"][2];
+        assert_eq!(declared["input_schema"]["required"], json!(["description", "prompt"]));
+        assert!(declared["description"].as_str().unwrap().starts_with("Start a sub-agent"));
+        // No host tool: nothing to work with, so not offered either.
+        let mut rig = rig_again().await;
+        rig.subagents = true;
+        rig.host.set_tools(Vec::new());
+        rig.server.push(script::text(dialect, &["ok"]));
+        rig.run(dialect, "go", &Cancel::new()).await;
+        assert!(tool_names(&rig.bodies()[0]).is_empty(), "{}", rig.bodies()[0]);
+        // The host's own `run_subagent` wins the name, and a call goes to the host.
+        let mut rig = rig_again().await;
+        rig.subagents = true;
+        rig.host.set_tools(vec![FakeToolHost::tool(SUBAGENT_TOOL, false, json!({ "type": "object", "additionalProperties": false }))]);
+        rig.server.push(script::calls(dialect, "", &[("t1", SUBAGENT_TOOL, "{}")]));
+        rig.server.push(script::text(dialect, &["ok"]));
+        let (_, seen) = rig.run(dialect, "go", &Cancel::new()).await;
+        assert_eq!(tool_names(&rig.bodies()[0]), [SUBAGENT_TOOL]);
+        assert_eq!(rig.host.calls().len(), 1, "the host's tool ran");
+        assert!(!seen.calls[0].subagent);
+        assert_eq!(rig.bodies().len(), 2, "no sub-agent was started");
+    }
+
+    /// A `run_subagent` call runs the same loop again: a request with nothing of the conversation in
+    /// it but the task, the sub-agent paragraph after the turn's system text, the host's tools and not
+    /// this one; its calls reach the gate as the turn's own; its events carry the launching call; its
+    /// final text is that call's result; its usage is the turn's; and nothing of it is kept.
+    #[tokio::test]
+    async fn a_sub_agent_runs_as_a_fresh_loop_through_the_same_gate_and_answers_its_call() {
+        let dialect = Dialect::Anthropic;
+        let mut rig = rig().await;
+        rig.subagents = true;
+        rig.server.push(script::calls(dialect, "Asking a helper.", &[("t1", SUBAGENT_TOOL, LAUNCH)]));
+        rig.server.push(script::calls(dialect, "", &[("t2", "list_items", "{}")]));
+        rig.server.push(script::text(dialect, &["The title is ", "Milk."]));
+        rig.server.push(script::text(dialect, &["It is Milk."]));
+        let history = vec![Message::User("earlier".into()), Message::Assistant { text: "earlier answer".into(), calls: vec![] }];
+        let (outcome, seen) = rig.run_with(dialect, history, "what is the title?", true, &Cancel::new()).await;
+
+        assert_eq!(outcome.end, LoopEnd::Completed);
+        let bodies = rig.bodies();
+        assert_eq!(bodies.len(), 4);
+        // The sub-agent's first request: the task alone, the paragraph, the host's tools only.
+        let child = &bodies[1];
+        assert_eq!(child["messages"], json!([{ "role": "user", "content": [{ "type": "text", "text": "Search the items for the title and report it." }] }]));
+        let system = child["system"].as_str().unwrap();
+        assert!(system.starts_with(bodies[0]["system"].as_str().unwrap()), "{system}");
+        assert!(system.ends_with(SUBAGENT_SYSTEM), "{system}");
+        assert_eq!(tool_names(child), ["add_item", "list_items"], "a sub-agent cannot start another");
+        // Its call reached the gate as the turn's own.
+        let calls = rig.host.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!((calls[0].name.as_str(), calls[0].conversation_id.as_str(), calls[0].turn_id.as_str(), calls[0].path), ("list_items", "conv_loop", "turn_1", CallPath::Loop));
+        // Events: the launcher marked, the sub-agent's call and text under it, the answer apart.
+        let launcher = &seen.calls[0];
+        assert!(launcher.subagent && launcher.parent.is_none() && launcher.name == SUBAGENT_TOOL);
+        assert_eq!(launcher.input["description"], "Find the title");
+        assert_eq!(seen.calls[1].name, "list_items");
+        assert_eq!(seen.calls[1].parent.as_deref(), Some(launcher.tool_use_id.as_str()));
+        assert!(!seen.calls[1].subagent);
+        let nested: String = seen.nested.iter().map(|(parent, text)| {
+            assert_eq!(parent, &launcher.tool_use_id);
+            text.as_str()
+        }).collect();
+        assert_eq!(nested, "The title is Milk.");
+        assert_eq!(seen.text, "Asking a helper.It is Milk.", "the sub-agent's text is not the answer");
+        // The launcher's result comes after the sub-agent's own, and is its report.
+        assert_eq!(seen.results.len(), 2);
+        assert_eq!(seen.results[0].0, seen.calls[1].tool_use_id);
+        assert_eq!(seen.results[1].0, launcher.tool_use_id);
+        assert!(seen.results[1].1.ok);
+        assert_eq!(seen.results[1].1.text, "The title is Milk.");
+        // The turn goes on from the report: the next request answers the call with it.
+        let after = bodies[3]["messages"].as_array().unwrap();
+        assert_eq!(after.last().unwrap()["content"][0]["content"], json!("The title is Milk."));
+        assert_eq!(after.len(), 5, "the history, the prompt, the call, its result — nothing of the sub-agent: {after:?}");
+        // Kept: the turn's own messages only.
+        assert_eq!(seen.kept.len(), 4, "{:?}", seen.kept);
+        assert!(matches!(&seen.kept[2], Message::ToolResults(r) if r.len() == 1 && r[0].text == "The title is Milk." && !r[0].is_error));
+        assert!(!seen.kept.iter().any(|m| matches!(m, Message::User(text) if text.contains("Search the items"))));
+        assert!(!seen.kept.iter().any(|m| matches!(m, Message::Assistant { calls, .. } if calls.iter().any(|c| c.name == "list_items"))));
+        // Four requests' usage.
+        assert_eq!(outcome.usage.output, 4 * script::OUTPUT_TOKENS);
+    }
+
+    /// Six sub-agents a turn; the seventh call is refused with a result telling the model to do the
+    /// work itself, and starts nothing.
+    #[tokio::test]
+    async fn a_turn_starts_at_most_six_sub_agents() {
+        let dialect = Dialect::Anthropic;
+        let mut rig = rig().await;
+        rig.subagents = true;
+        let ids: Vec<String> = (0..7).map(|i| format!("t{i}")).collect();
+        let launches: Vec<(&str, &str, &str)> = ids.iter().map(|id| (id.as_str(), SUBAGENT_TOOL, LAUNCH)).collect();
+        rig.server.push(script::calls(dialect, "", &launches));
+        for i in 0..6 {
+            rig.server.push(script::text(dialect, &[&format!("report {i}")]));
+        }
+        rig.server.push(script::text(dialect, &["done"]));
+        let (outcome, seen) = rig.run(dialect, "go", &Cancel::new()).await;
+        assert_eq!(outcome.end, LoopEnd::Completed);
+        assert_eq!(rig.bodies().len(), 8, "one turn request, six sub-agents, one more turn request");
+        let texts: Vec<&str> = seen.results.iter().map(|(_, r)| r.text.as_str()).collect();
+        assert_eq!(&texts[..6], ["report 0", "report 1", "report 2", "report 3", "report 4", "report 5"]);
+        assert_eq!(texts[6], Refusal::TooManySubagents.text());
+        assert!(texts[6].contains("Do the rest of the work yourself"));
+        assert!(!seen.results[6].1.ok);
+    }
+
+    /// A sub-agent whose request failed is a failed result, with what it had said so far; the turn
+    /// goes on and the model can do the work itself.
+    #[tokio::test]
+    async fn a_failed_sub_agent_is_a_failed_result_and_the_turn_goes_on() {
+        let dialect = Dialect::Anthropic;
+        let mut rig = rig().await;
+        rig.subagents = true;
+        rig.server.push(script::calls(dialect, "", &[("t1", SUBAGENT_TOOL, LAUNCH)]));
+        rig.server.push(script::calls(dialect, "Looking at the list.", &[("t2", "list_items", "{}")]));
+        rig.server.push(Reply::status(400, r#"{"type":"error","error":{"type":"invalid_request_error","message":"the model is gone"}}"#));
+        rig.server.push(script::text(dialect, &["I looked myself."]));
+        let (outcome, seen) = rig.run(dialect, "go", &Cancel::new()).await;
+        assert_eq!(outcome.end, LoopEnd::Completed);
+        let launcher = seen.results.last().expect("the launcher's result");
+        assert!(!launcher.1.ok);
+        assert!(launcher.1.text.starts_with("The sub-agent stopped: "), "{}", launcher.1.text);
+        assert!(launcher.1.text.contains("the model is gone"), "{}", launcher.1.text);
+        assert!(launcher.1.text.ends_with("What it had reported so far:\nLooking at the list."), "{}", launcher.1.text);
+        assert_eq!(seen.text, "I looked myself.");
+        assert!(matches!(&seen.kept[2], Message::ToolResults(r) if r[0].is_error));
+    }
+
+    /// The turn's cancel stops the sub-agent's request; the launcher gets the cancelled result, the
+    /// history still pairs it, and the turn ends interrupted.
+    #[tokio::test]
+    async fn an_interrupt_stops_the_sub_agent() {
+        let dialect = Dialect::Ollama;
+        let mut rig = rig().await;
+        rig.subagents = true;
+        rig.server.push(script::calls(dialect, "", &[("t1", SUBAGENT_TOOL, LAUNCH)]));
+        rig.server.push(Reply::hang("application/x-ndjson", format!("{}\n", json!({ "message": { "role": "assistant", "content": "searching" }, "done": false })).into_bytes()));
+        let cancel = Cancel::new();
+        {
+            let (cancel, server) = (cancel.clone(), rig.server.clone());
+            tokio::spawn(async move {
+                server.wait_for_requests(2).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                cancel.cancel();
+            });
+        }
+        let (outcome, seen) = tokio::time::timeout(Duration::from_secs(5), rig.run(dialect, "go", &cancel)).await.expect("ended");
+        assert_eq!(outcome.end, LoopEnd::Interrupted);
+        assert!(rig.server.wait_for_disconnects(1).await, "the sub-agent's request was left running");
+        assert_eq!(seen.results.len(), 1);
+        assert_eq!(seen.results[0].1.text, Refusal::Cancelled.text());
+        assert!(matches!(seen.kept.last(), Some(Message::ToolResults(r)) if r.len() == 1));
+        assert_eq!(rig.bodies().len(), 2);
+    }
+
+    /// The turn's 30 minutes cover its sub-agents: one started with little time left runs out of it,
+    /// the launcher says so, and the turn ends out of time — with the sub-agent's time counted.
+    #[tokio::test]
+    async fn a_sub_agent_spends_the_turns_time() {
+        let dialect = Dialect::Anthropic;
+        let mut rig = rig().await;
+        rig.subagents = true;
+        rig.server.push(script::calls(dialect, "", &[("t1", SUBAGENT_TOOL, LAUNCH)]));
+        // The sub-agent's first step takes longer than the turn has left.
+        rig.server.push(script::calls(dialect, "", &[("t2", "list_items", "{}")]).paced(Duration::from_millis(150)));
+        rig.server.push(script::text(dialect, &["never asked"]));
+        let mut clock = TurnClock::continued(Instant::now(), limits::TURN_TIME - Duration::from_millis(400));
+        let (outcome, seen) = rig.run_on_clock(dialect, Vec::new(), "go", true, &Cancel::new(), &mut clock).await;
+        assert_eq!(outcome.end, LoopEnd::OutOfTime);
+        assert_eq!(rig.bodies().len(), 2, "the sub-agent's second step was not asked");
+        let launcher = seen.results.last().expect("the launcher's result");
+        assert_eq!(launcher.1.text, "The sub-agent ran out of the turn's time.");
+        assert!(clock.used(Instant::now()) > limits::TURN_TIME, "the sub-agent's time is the turn's");
+        assert!(matches!(seen.kept.last(), Some(Message::ToolResults(r)) if r.len() == 1));
     }
 }

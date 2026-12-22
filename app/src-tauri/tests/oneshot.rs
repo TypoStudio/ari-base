@@ -953,6 +953,72 @@ mod http {
         assert_eq!(ledger, ("rnr_http".to_string(), 2 * script::OUTPUT_TOKENS as i64));
     }
 
+    /// A sub-agent through the coordinator: the launcher is recorded marked, the sub-agent's call and
+    /// text under it, the launcher's result after them, and the answer apart — and a reload's snapshot
+    /// draws the same: the sub-agent's text in `parts` under its call, not in the turn's `text`.
+    #[tokio::test]
+    async fn an_http_turns_sub_agent_is_recorded_under_the_call_that_started_it() {
+        use ari_base_lib::runtime::toolhost::gate::UncheckedGate;
+        use ari_base_lib::runtime::toolhost::{FakeToolHost, ToolHost};
+        let server = FakeModelServer::start().await;
+        server.push(script::calls(Dialect::Ollama, "", &[("", "run_subagent", r#"{"description":"Add the item","prompt":"Add an item titled Milk."}"#)]));
+        server.push(script::calls(Dialect::Ollama, "", &[("", "add_item", r#"{"title":"Milk"}"#)]));
+        server.push(script::text(Dialect::Ollama, &["Added Milk."]));
+        server.push(script::text(Dialect::Ollama, &["Milk is on the list."]));
+        server.route("/api/show", Reply::status(200, r#"{"capabilities":["completion","tools"]}"#));
+        let http = Http::new("ollama", &server).await;
+        let schema = serde_json::json!({ "type": "object", "additionalProperties": false, "required": ["title"], "properties": { "title": { "type": "string" } } });
+        let host = FakeToolHost::new(vec![FakeToolHost::tool("add_item", true, schema)]);
+        http.ctx.set_tool_host(ORIGIN, Some(host.clone() as Arc<dyn ToolHost>));
+        let shared: Arc<dyn RuntimeContext> = Arc::clone(&http.ctx) as Arc<dyn RuntimeContext>;
+        let runner = RuntimeModelRunner::new(Arc::clone(&shared), http.store.clone())
+            .with_tool_access(Arc::new(UncheckedGate::new(Arc::clone(&shared))));
+        let http = Http {
+            oneshot: Arc::new(Oneshot::new(shared, Arc::new(runner) as Arc<dyn ModelRunner>)),
+            ctx: Arc::clone(&http.ctx),
+            store: http.store.clone(),
+        };
+
+        http.ask("cmd_1", "우유 추가해줘").await;
+
+        assert_eq!(host.calls().len(), 1);
+        let types: Vec<String> = http.events().into_iter().map(|(k, _)| k).collect();
+        assert_eq!(
+            types,
+            ["turn.started", "conversation.tool-call", "conversation.tool-call", "conversation.tool-result", "conversation.delta", "conversation.tool-result", "conversation.delta", "turn.ended"],
+        );
+        let calls = http.of("conversation.tool-call");
+        let launcher = &calls[0];
+        assert_eq!(launcher["name"], "run_subagent");
+        assert_eq!(launcher["subagent"], true);
+        assert!(launcher.get("parentToolUseId").is_none() && launcher.get("source").is_none(), "{launcher}");
+        assert_eq!(calls[1]["name"], "add_item");
+        assert_eq!(calls[1]["parentToolUseId"], launcher["toolUseId"]);
+        assert_eq!(calls[1]["source"], "host");
+        assert!(calls[1].get("subagent").is_none(), "absent when false: {}", calls[1]);
+        let deltas = http.of("conversation.delta");
+        assert_eq!(deltas[0]["textDelta"], "Added Milk.");
+        assert_eq!(deltas[0]["parentToolUseId"], launcher["toolUseId"]);
+        assert_eq!(deltas[1]["textDelta"], "Milk is on the list.");
+        assert!(deltas[1].get("parentToolUseId").is_none());
+        let results = http.of("conversation.tool-result");
+        assert_eq!(results[1]["toolUseId"], launcher["toolUseId"]);
+        assert_eq!(results[1]["text"], "Added Milk.");
+        assert_eq!(http.of("turn.ended")[0]["outcome"], "completed");
+
+        let (snapshot, _) = ari_base_lib::runtime::conversations::snapshot(&(Arc::clone(&http.ctx) as Arc<dyn RuntimeContext>), ORIGIN, CONV)
+            .expect("snapshot")
+            .expect("conversation");
+        let snapshot = serde_json::to_value(&snapshot).expect("json");
+        let turn = snapshot["turns"].as_array().expect("turns").iter().find(|t| t["role"] == "assistant").expect("the answer").clone();
+        assert_eq!(turn["text"], "Milk is on the list.", "{turn}");
+        let parts = turn["parts"].as_array().expect("parts");
+        assert_eq!(parts[0]["subagent"], true);
+        assert_eq!(parts[1]["parentToolUseId"], launcher["toolUseId"]);
+        assert_eq!(parts[2], serde_json::json!({ "kind": "text", "text": "Added Milk.", "parentToolUseId": launcher["toolUseId"] }));
+        assert_eq!(parts[3], serde_json::json!({ "kind": "text", "text": "Milk is on the list." }));
+    }
+
     /// A conversation in a work folder the person chose gets the folder tools after the origin's
     /// own, through the real gate, and the coding guide after the app's system text — naming the
     /// folder, never its path. The model reads a file there; the next request carries its lines.
@@ -998,7 +1064,8 @@ mod http {
         let chats: Vec<serde_json::Value> = server.seen().into_iter().filter(|s| s.path == "/api/chat").map(|s| s.body).collect();
         let first = &chats[0];
         let tools: Vec<&str> = first["tools"].as_array().expect("tools").iter().filter_map(|t| t["function"]["name"].as_str()).collect();
-        assert_eq!(tools, ["list_items", "list_files", "search_files", "read_file", "edit_file", "write_file", "run_command"]);
+        // The loop's own sub-agent tool last, after the host's and the gate's.
+        assert_eq!(tools, ["list_items", "list_files", "search_files", "read_file", "edit_file", "write_file", "run_command", "run_subagent"]);
         let request = first.to_string();
         assert!(request.contains("You are working in the folder \\\"proj\\\""), "{request}");
         assert!(!request.contains(&root.display().to_string()), "the folder's path is not sent");

@@ -323,6 +323,7 @@ function checkInner(file, outer, inner, variant = false) {
         const where = `inner.turns[${i}].parts[${j}]`
         if (part?.kind === 'text') {
           if (typeof part.text !== 'string') fail(file, `${where}.text must be a string`)
+          checkParent(file, where, part)
         } else if (part?.kind === 'toolCall') {
           if (typeof part.toolUseId !== 'string' || typeof part.name !== 'string' || !('input' in part)) {
             fail(file, `${where} must carry toolUseId, name and input`)
@@ -330,6 +331,7 @@ function checkInner(file, outer, inner, variant = false) {
           if ('ok' in part && typeof part.ok !== 'boolean') fail(file, `${where}.ok must be a boolean when present`)
           if ('text' in part || 'result' in part) fail(file, `${where} must not carry the result's text`)
           if ('source' in part && part.source !== 'host') fail(file, `${where}.source is "host" when present, got ${part.source}`)
+          checkSubagent(file, where, part)
         } else {
           fail(file, `${where}.kind must be "text" or "toolCall"`)
         }
@@ -341,6 +343,9 @@ function checkInner(file, outer, inner, variant = false) {
   if (type === 'conversation.tool-call' && 'source' in inner && inner.source !== 'host') {
     fail(file, `conversation.tool-call.source is "host" when present, got ${inner.source}`)
   }
+  // Sub-agents — a launcher says `subagent: true`, and what a sub-agent did names its launcher.
+  if (type === 'conversation.tool-call') checkSubagent(file, 'inner', inner)
+  if (type === 'conversation.delta') checkParent(file, 'inner', inner)
   // P4 (plan §6) — turn.ended.usage carries only the documented keys, every one optional.
   if (type === 'turn.ended' && 'usage' in inner) {
     if (!isPlainObject(inner.usage)) fail(file, 'turn.ended.usage must be an object when present')
@@ -385,6 +390,25 @@ function walkRemoved(file, where, node) {
   for (const [key, value] of Object.entries(node)) {
     if (REMOVED_FIELDS.includes(key)) fail(file, `${where}.${key} was removed in v2`)
     walkRemoved(file, `${where}.${key}`, value)
+  }
+}
+
+// A sub-agent's work names the call that started it: `parentToolUseId`, a non-empty string when
+// present (README §4.2, "Sub-agents").
+function checkParent(file, where, value) {
+  if ('parentToolUseId' in value && !(typeof value.parentToolUseId === 'string' && value.parentToolUseId.length > 0)) {
+    fail(file, `${where}.parentToolUseId must be a non-empty string when present`)
+  }
+}
+
+// A call that starts a sub-agent says `subagent: true` (absent when false) and carries its label and
+// task in `input`.
+function checkSubagent(file, where, call) {
+  checkParent(file, where, call)
+  if (!('subagent' in call)) return
+  if (call.subagent !== true) return fail(file, `${where}.subagent is true when present, got ${call.subagent}`)
+  if (typeof call.input?.description !== 'string' || typeof call.input?.prompt !== 'string') {
+    fail(file, `${where} starts a sub-agent, so its input carries description and prompt`)
   }
 }
 

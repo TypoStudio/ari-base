@@ -667,10 +667,20 @@ fn turns_of(recent: &[super::outbox::StoredEvent]) -> Vec<TurnSummary> {
                     }
                 };
                 let delta = field("textDelta");
-                slot.text.push_str(delta);
+                // A sub-agent's text is kept in `parts` as its own piece, under the call that
+                // started it, and is not the turn's answer: `text` is the main agent's alone.
+                let parent = payload.get("parentToolUseId").and_then(|v| v.as_str()).filter(|p| !p.is_empty());
+                if parent.is_none() {
+                    slot.text.push_str(delta);
+                }
                 match slot.parts.last_mut() {
-                    Some(TurnPart::Text { text }) => text.push_str(delta),
-                    _ => slot.parts.push(TurnPart::Text { text: delta.to_string() }),
+                    Some(TurnPart::Text { text, parent_tool_use_id }) if parent_tool_use_id.as_deref() == parent => {
+                        text.push_str(delta)
+                    }
+                    _ => slot.parts.push(TurnPart::Text {
+                        text: delta.to_string(),
+                        parent_tool_use_id: parent.map(str::to_string),
+                    }),
                 }
             }
             "conversation.tool-call" => {
@@ -685,6 +695,12 @@ fn turns_of(recent: &[super::outbox::StoredEvent]) -> Vec<TurnSummary> {
                         .unwrap_or(false),
                     ok: None,
                     source: payload.get("source").and_then(|v| v.as_str()).map(str::to_string),
+                    subagent: payload.get("subagent").and_then(|v| v.as_bool()).unwrap_or(false),
+                    parent_tool_use_id: payload
+                        .get("parentToolUseId")
+                        .and_then(|v| v.as_str())
+                        .filter(|p| !p.is_empty())
+                        .map(str::to_string),
                 };
                 match turns.last_mut().filter(|t| t.turn_id == turn_id) {
                     Some(slot) => slot.parts.push(part),
@@ -705,12 +721,16 @@ fn turns_of(recent: &[super::outbox::StoredEvent]) -> Vec<TurnSummary> {
                 let (turn_id, id) = (field("turnId"), field("toolUseId"));
                 let ok = payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
                 // A result whose call fell outside the window has no row to mark, and is dropped.
+                // Looked for in its own turn first, then anywhere: a sub-agent's report can come in
+                // a later turn than the call that started it.
+                let is_call = |p: &TurnPart| matches!(p, TurnPart::ToolCall { tool_use_id, .. } if tool_use_id == id);
+                let in_turn = turns.iter().any(|t| t.turn_id == turn_id && t.parts.iter().any(is_call));
                 let call = turns
                     .iter_mut()
                     .rev()
-                    .filter(|t| t.turn_id == turn_id)
+                    .filter(|t| !in_turn || t.turn_id == turn_id)
                     .flat_map(|t| t.parts.iter_mut())
-                    .find(|p| matches!(p, TurnPart::ToolCall { tool_use_id, .. } if tool_use_id == id));
+                    .find(|p| is_call(p));
                 if let Some(TurnPart::ToolCall { ok: slot, .. }) = call {
                     *slot = Some(ok);
                 }
@@ -729,7 +749,10 @@ fn turns_of(recent: &[super::outbox::StoredEvent]) -> Vec<TurnSummary> {
     // A turn that produced no text and called nothing is not worth a bubble.
     turns.retain(|turn| {
         !turn.text.trim().is_empty()
-            || turn.parts.iter().any(|p| matches!(p, TurnPart::ToolCall { .. }))
+            || turn.parts.iter().any(|p| match p {
+                TurnPart::ToolCall { .. } => true,
+                TurnPart::Text { text, .. } => !text.trim().is_empty(),
+            })
     });
     turns
 }
@@ -891,11 +914,11 @@ fn turns_of_page(
         .filter(|t| t.ended_at_ms.is_none() && t.role != "user")
         .map(|t| t.turn_id.clone())
         .collect();
-    let mut open_calls: std::collections::HashSet<(String, String)> = folded
+    let mut open_calls: std::collections::HashSet<String> = folded
         .iter()
         .flat_map(|t| {
-            t.parts.iter().filter_map(move |p| match p {
-                TurnPart::ToolCall { tool_use_id, ok: None, .. } => Some((t.turn_id.clone(), tool_use_id.clone())),
+            t.parts.iter().filter_map(|p| match p {
+                TurnPart::ToolCall { tool_use_id, ok: None, .. } => Some(tool_use_id.clone()),
                 _ => None,
             })
         })
@@ -911,7 +934,8 @@ fn turns_of_page(
         let field = |name: &str| event.payload.get(name).and_then(|v| v.as_str()).unwrap_or("").to_string();
         let wanted = match event.kind.as_str() {
             "turn.ended" => open_turns.remove(&field("turnId")),
-            _ => open_calls.remove(&(field("turnId"), field("toolUseId"))),
+            // By the call id alone: a sub-agent's report can be recorded under a later turn.
+            _ => open_calls.remove(&field("toolUseId")),
         };
         if wanted {
             found.push(event);
@@ -1150,6 +1174,66 @@ mod tests {
         assert_eq!(turns[1].text, "/Users/me 입니다.");
     }
 
+    /// A sub-agent's text is kept in `parts` under the call that started it — never joined to the
+    /// main agent's text beside it or to another sub-agent's — and is not the turn's `text`. Its
+    /// calls keep their parent; the launcher keeps its mark; a report recorded under a later turn
+    /// still settles the launcher.
+    #[test]
+    fn a_sub_agents_parts_stay_apart_and_out_of_the_answer() {
+        let delta = |seq, turn: &str, text: &str, parent: Option<&str>| {
+            let mut payload = serde_json::json!({ "turnId": turn, "channel": "assistant", "textDelta": text });
+            if let Some(parent) = parent {
+                payload["parentToolUseId"] = parent.into();
+            }
+            stored(seq, "conversation.delta", payload)
+        };
+        let events = vec![
+            stored(0, "turn.started", serde_json::json!({ "turnId": "turn_1", "role": "assistant" })),
+            delta(1, "turn_1", "Starting two. ", None),
+            stored(2, "conversation.tool-call", serde_json::json!({ "turnId": "turn_1", "toolUseId": "tu_a", "name": "Agent", "input": { "description": "Read a" }, "subagent": true })),
+            stored(3, "conversation.tool-call", serde_json::json!({ "turnId": "turn_1", "toolUseId": "tu_b", "name": "Agent", "input": { "description": "Read b" }, "subagent": true })),
+            delta(4, "turn_1", "a is ", Some("tu_a")),
+            delta(5, "turn_1", "alpha.", Some("tu_a")),
+            delta(6, "turn_1", "b is beta.", Some("tu_b")),
+            stored(7, "conversation.tool-call", serde_json::json!({ "turnId": "turn_1", "toolUseId": "tu_r", "name": "Read", "input": {}, "parentToolUseId": "tu_b" })),
+            delta(8, "turn_1", "Waiting.", None),
+            stored(9, "turn.ended", serde_json::json!({ "turnId": "turn_1", "outcome": "completed" })),
+            stored(10, "turn.started", serde_json::json!({ "turnId": "turn_2", "role": "assistant" })),
+            stored(11, "conversation.tool-result", serde_json::json!({ "turnId": "turn_2", "toolUseId": "tu_a", "ok": true, "text": "alpha" })),
+            delta(12, "turn_2", "Done.", None),
+        ];
+
+        let turns = turns_of(&events);
+
+        assert_eq!(turns[0].text, "Starting two. Waiting.", "a sub-agent's text is not the answer");
+        let text = |p: &TurnPart| match p {
+            TurnPart::Text { text, parent_tool_use_id } => Some((text.clone(), parent_tool_use_id.clone())),
+            TurnPart::ToolCall { .. } => None,
+        };
+        let texts: Vec<_> = turns[0].parts.iter().filter_map(text).collect();
+        assert_eq!(
+            texts,
+            vec![
+                ("Starting two. ".to_string(), None),
+                ("a is alpha.".to_string(), Some("tu_a".to_string())),
+                ("b is beta.".to_string(), Some("tu_b".to_string())),
+                ("Waiting.".to_string(), None),
+            ]
+        );
+        let calls: Vec<_> = turns[0]
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                TurnPart::ToolCall { tool_use_id, subagent, parent_tool_use_id, ok, .. } => Some((tool_use_id.as_str(), *subagent, parent_tool_use_id.as_deref(), *ok)),
+                TurnPart::Text { .. } => None,
+            })
+            .collect();
+        assert_eq!(calls, vec![("tu_a", true, None, Some(true)), ("tu_b", true, None, None), ("tu_r", false, Some("tu_b"), None)]);
+        let wire = serde_json::to_value(&turns[0].parts[3]).unwrap();
+        assert_eq!(wire, serde_json::json!({ "kind": "text", "text": "a is alpha.", "parentToolUseId": "tu_a" }));
+        assert!(serde_json::to_value(&turns[0].parts[0]).unwrap().get("parentToolUseId").is_none(), "absent when there is none");
+    }
+
     /// The snapshot keeps a tail, so the `turn.started` that opened the oldest turn may have been
     /// cut off. Its deltas still belong to a turn.
     #[test]
@@ -1189,7 +1273,7 @@ mod tests {
         assert_eq!(
             turns[0].parts,
             vec![
-                TurnPart::Text { text: "Template first:".into() },
+                TurnPart::Text { text: "Template first:".into(), parent_tool_use_id: None },
                 TurnPart::ToolCall {
                     tool_use_id: "tu_1".into(),
                     name: "Edit".into(),
@@ -1197,6 +1281,8 @@ mod tests {
                     input_truncated: false,
                     ok: Some(false),
                     source: None,
+                    subagent: false,
+                    parent_tool_use_id: None,
                 },
                 TurnPart::ToolCall {
                     tool_use_id: "tu_2".into(),
@@ -1205,8 +1291,10 @@ mod tests {
                     input_truncated: true,
                     ok: None,
                     source: None,
+                    subagent: false,
+                    parent_tool_use_id: None,
                 },
-                TurnPart::Text { text: "Now the script:".into() },
+                TurnPart::Text { text: "Now the script:".into(), parent_tool_use_id: None },
             ]
         );
         let wire = serde_json::to_value(&turns[0].parts[1]).unwrap();
@@ -1463,6 +1551,7 @@ mod tests {
             channel: "assistant".into(),
             text_delta: "이전 답변".into(),
             from_app: false,
+            parent_tool_use_id: None,
         }));
         record(InnerEvent::TurnEnded(TurnEnded {
             conversation_id: "conv_1".into(),
@@ -1510,6 +1599,7 @@ mod tests {
                 channel: channel.into(),
                 text_delta: text,
                 from_app: false,
+                parent_tool_use_id: None,
             })
         };
         log.record(A, "conv_1", delta("turn_q", "user", "첫 질문".into()))
@@ -1577,7 +1667,7 @@ mod tests {
         let delta = |turn: &str, channel: &str, text: String| {
             InnerEvent::ConversationDelta(ConversationDelta {
                 conversation_id: "conv_1".into(), generation: 0, seq: 0, emitted_at_ms: 0,
-                turn_id: turn.into(), channel: channel.into(), text_delta: text, from_app: false,
+                turn_id: turn.into(), channel: channel.into(), text_delta: text, from_app: false, parent_tool_use_id: None,
             })
         };
         record(delta("cmd_q", "user", "할 일 남겨줘".into()));
@@ -1588,7 +1678,7 @@ mod tests {
         record(InnerEvent::ConversationToolCall(ConversationToolCall {
             conversation_id: "conv_1".into(), generation: 0, seq: 0, emitted_at_ms: 0,
             turn_id: "turn_a".into(), tool_use_id: "tu_1".into(), name: "add_item".into(),
-            input: serde_json::json!({ "title": "x" }), input_truncated: false, source: Some("host".into()),
+            input: serde_json::json!({ "title": "x" }), input_truncated: false, source: Some("host".into()), subagent: false, parent_tool_use_id: None,
         }));
         // Enough of the answer that the call is on the older page and its result on the newer one.
         for i in 0..SNAPSHOT_EVENTS {

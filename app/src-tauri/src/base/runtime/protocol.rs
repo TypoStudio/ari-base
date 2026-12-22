@@ -325,8 +325,14 @@ pub struct TurnSummary {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum TurnPart {
-    /// Consecutive deltas of the turn's own channel, up to the next tool call.
-    Text { text: String },
+    /// Consecutive deltas of the turn's own channel, up to the next tool call — or, with
+    /// `parent_tool_use_id`, consecutive text of one sub-agent, which is never joined to the main
+    /// agent's text or to another sub-agent's and is not part of [`TurnSummary::text`].
+    Text {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_tool_use_id: Option<String>,
+    },
     /// A `conversation.tool-call`, as it was recorded.
     ToolCall {
         tool_use_id: String,
@@ -344,6 +350,12 @@ pub enum TurnPart {
         /// from one of the runner's own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
+        /// The recorded call's `subagent`.
+        #[serde(default, skip_serializing_if = "is_false")]
+        subagent: bool,
+        /// The recorded call's `parentToolUseId`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_tool_use_id: Option<String>,
     },
 }
 
@@ -997,6 +1009,10 @@ events! {
         /// person typed: its `textDelta` is the plain line shown for it. Absent otherwise.
         #[serde(default, skip_serializing_if = "is_false")]
         from_app: bool,
+        /// Text a sub-agent wrote: the `toolUseId` of the call that started it. Absent for the
+        /// main agent's own text, which is the only text a turn's answer is made of.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_tool_use_id: Option<String>,
     },
     /// One tool the runner called, with the arguments it called it with (RLY-5-66).
     ///
@@ -1020,6 +1036,14 @@ events! {
         /// the host's own tool name on every runner. Absent for a runner's own tool.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<String>,
+        /// This call starts a sub-agent: `input` has `description` (a short label) and `prompt`
+        /// (the task), and its result is the sub-agent's final report. Absent otherwise.
+        #[serde(default, skip_serializing_if = "is_false")]
+        subagent: bool,
+        /// A sub-agent made this call: the `toolUseId` of the call that started that sub-agent.
+        /// Absent for the main agent's own calls.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_tool_use_id: Option<String>,
     },
     /// What that call answered (RLY-5-66).
     ///

@@ -32,7 +32,7 @@
 //! wants is the last `command.accepted` this bridge saw on that conversation — which it hears
 //! through the very same sink, because [`EventLog::record`] publishes there too.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -63,6 +63,14 @@ struct TurnState {
     /// twice — and the copy arrived after `turn.ended`, so the browser drew it as a second row.
     /// The deltas win, because they are what makes the answer appear as it is written.
     streamed: bool,
+    /// Claude Code's sub-agents started in the background and not yet reported, by the id of the
+    /// call that started each. Their launch result is held back, and the CLI's `task_notification`
+    /// for one of these ids becomes that call's result. Kept across turns: the report can come
+    /// after the turn that started the sub-agent.
+    open_subagents: HashSet<String>,
+    /// `SubagentHandback` calls forwarded as the sub-agent's text, whose acknowledging result is
+    /// dropped with them.
+    handbacks: HashSet<String>,
 }
 
 /// Translates one app's session events for as long as it runs.
@@ -165,9 +173,11 @@ impl Bridge {
                 if let Some(alias) = super::mcp_proxy::alias_for(deployment_id, partition) {
                     produced = host_named(produced, &alias);
                 }
+                // A sub-agent's text is the process, not the answer: it goes through like a call.
                 if quick {
                     produced.retain(|event| {
-                        !matches!(event, InnerEvent::ConversationDelta(delta) if delta.channel == "assistant")
+                        !matches!(event, InnerEvent::ConversationDelta(delta)
+                            if delta.channel == "assistant" && delta.parent_tool_use_id.is_none())
                     });
                 }
                 produced
@@ -340,10 +350,70 @@ impl Bridge {
             return Vec::new();
         };
 
+        let turn_id = self.turn_id_for(deployment_id, conversation);
+        // Everything a sub-agent says or calls carries the call that started it.
+        let parent = parent_of(inner);
+
+        // A background sub-agent's end is reported on a line of its own, after its launch result
+        // was held back (see below): that report is the launching call's result.
+        if let Some((tool_use_id, ok, summary)) = task_notification(inner) {
+            let open = self
+                .turns
+                .lock()
+                .expect("bridge lock")
+                .get_mut(&(deployment_id.to_string(), conversation.to_string()))
+                .is_some_and(|state| state.open_subagents.remove(tool_use_id));
+            // Any other task — a background shell, whose call already has its result — is nothing.
+            if !open {
+                return Vec::new();
+            }
+            let (text, truncated) = clip(summary, MAX_TOOL_RESULT_CHARS);
+            let result = InnerEvent::ConversationToolResult(super::protocol::ConversationToolResult {
+                conversation_id: String::new(),
+                generation: 0,
+                seq: 0,
+                emitted_at_ms: 0,
+                turn_id,
+                tool_use_id: tool_use_id.to_string(),
+                ok,
+                text,
+                truncated,
+            });
+            return vec![self.stamp_conversation(conversation, result)];
+        }
+
         // The tool calls and their results, as themselves (RLY-5-66). One CLI message can carry a
         // sentence *and* the call it introduces, so these are added to the text below rather than
         // replacing it — returning early here dropped "Let me check the tests" on the floor.
-        let tools = tool_events_of(inner, &self.turn_id_for(deployment_id, conversation));
+        let mut tools = tool_events_of(inner, &turn_id);
+        // Two of Claude Code's sub-agent messages are not what they look like.
+        let mut handed_back: Vec<String> = Vec::new();
+        if !tools.is_empty() {
+            let launch_receipt = async_launch_receipt(inner);
+            let mut turns = self.turns.lock().expect("bridge lock");
+            let state = turns.entry((deployment_id.to_string(), conversation.to_string())).or_default();
+            tools.retain(|event| match event {
+                // A sub-agent's `SubagentHandback` call (Claude Code 2.1.271 and later, in auto
+                // mode) is its final report, sent as a call: the report is its text, and neither
+                // the call nor the CLI's acknowledgement of it is a step of the work.
+                InnerEvent::ConversationToolCall(call) if call.name == SUBAGENT_HANDBACK => {
+                    state.handbacks.insert(call.tool_use_id.clone());
+                    if let Some(message) = call.input.get("message").and_then(|v| v.as_str()).filter(|m| !m.trim().is_empty()) {
+                        handed_back.push(message.to_string());
+                    }
+                    false
+                }
+                InnerEvent::ConversationToolResult(result) if state.handbacks.remove(&result.tool_use_id) => false,
+                // The result a background launch gets at once is the CLI's word to the model — it
+                // holds a local path, and the sub-agent has not finished. Its real result is the
+                // `task_notification` above.
+                InnerEvent::ConversationToolResult(result) if launch_receipt => {
+                    state.open_subagents.insert(result.tool_use_id.clone());
+                    false
+                }
+                _ => true,
+            });
+        }
 
         let mut out: Vec<InnerEvent> = Vec::new();
         if let Some((channel, text)) = text_of(inner).filter(|(_, text)| !text.is_empty()) {
@@ -371,8 +441,22 @@ impl Bridge {
                     channel,
                     text_delta: text,
                     from_app: false,
+                    parent_tool_use_id: parent.clone(),
                 }));
             }
+        }
+        for message in handed_back {
+            out.push(InnerEvent::ConversationDelta(ConversationDelta {
+                conversation_id: conversation.to_string(),
+                generation: 0,
+                seq: 0,
+                emitted_at_ms: 0,
+                turn_id: turn_id.clone(),
+                channel: "assistant".into(),
+                text_delta: message,
+                from_app: false,
+                parent_tool_use_id: parent.clone(),
+            }));
         }
 
         out.extend(tools);
@@ -648,10 +732,15 @@ fn offered_options(params: &serde_json::Value) -> Vec<PermissionOption> {
 ///
 /// Claude Code's stream-json sends an answer twice: `stream_event` deltas while it writes, then the
 /// whole `assistant` message. `streamed` is the caller's per-turn flag — set here when the first
-/// shape is seen — and the answer is whether the second shape should be dropped. Shared between
-/// [`Bridge::on_output`] and the one-shot reply reader (`oneshot::read_reply`), which reads the
-/// same raw lines and had its own copy of neither the flag nor the rule (RLY-5-41).
+/// shape is seen — and the answer is whether the second shape should be dropped (RLY-5-41).
+///
+/// A sub-agent's line (one with a parent call) is never a repeat and never marks the turn as
+/// streamed: the flag is about the main agent's answer, and a sub-agent's whole message dropped
+/// for it would be its report lost.
 pub fn repeats_streamed(event: &serde_json::Value, streamed: &mut bool) -> bool {
+    if parent_of(event).is_some() {
+        return false;
+    }
     let kind = event.get("type").and_then(|v| v.as_str()).unwrap_or("");
     if kind == "stream_event" {
         *streamed = true;
@@ -661,6 +750,54 @@ pub fn repeats_streamed(event: &serde_json::Value, streamed: &mut bool) -> bool 
     // thing the deltas did not, and dropping it once any text had streamed in the same turn is
     // what took the step rows away again mid-turn.
     kind == "assistant" && *streamed && has_text(event)
+}
+
+/// The call that started the sub-agent this Claude Code line came from: the line's top-level
+/// `parent_tool_use_id` (on `assistant`, `user` and `stream_event` lines), `None` for the main
+/// agent's own.
+fn parent_of(event: &serde_json::Value) -> Option<String> {
+    event
+        .get("parent_tool_use_id")
+        .and_then(|v| v.as_str())
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+/// The tools with which Claude Code's agent starts a sub-agent. Decided by name: checked against
+/// Claude Code 2.1.332, which calls it `Agent` (`Task` in earlier versions) and whose `input`
+/// carries `description`, `prompt` and `subagent_type`.
+const SUBAGENT_LAUNCHERS: [&str; 2] = ["Agent", "Task"];
+
+/// The call a Claude Code sub-agent sends its final report with (2.1.271 and later, in auto mode):
+/// `input.message` is the report.
+const SUBAGENT_HANDBACK: &str = "SubagentHandback";
+
+/// Whether this `user` line is the result a background sub-agent's launch gets at once — Claude
+/// Code 2.1.332 marks it in the line's top-level `tool_use_result` with `isAsync: true` and
+/// `status: "async_launched"`. A launch that ran in the foreground (or an older CLI) has neither,
+/// and its result is the sub-agent's report, forwarded as any result is.
+fn async_launch_receipt(event: &serde_json::Value) -> bool {
+    if event.get("type").and_then(|v| v.as_str()) != Some("user") {
+        return false;
+    }
+    let Some(result) = event.get("tool_use_result") else { return false };
+    result.get("isAsync").and_then(|v| v.as_bool()) == Some(true)
+        || result.get("status").and_then(|v| v.as_str()) == Some("async_launched")
+}
+
+/// A `system`/`task_notification` line — a background task ended — as the id of the call that
+/// started it, whether it finished (`status: "completed"`), and its `summary` (for a sub-agent,
+/// its report). Checked against Claude Code 2.1.332.
+fn task_notification(event: &serde_json::Value) -> Option<(&str, bool, &str)> {
+    if event.get("type").and_then(|v| v.as_str()) != Some("system")
+        || event.get("subtype").and_then(|v| v.as_str()) != Some("task_notification")
+    {
+        return None;
+    }
+    let tool_use_id = event.get("tool_use_id").and_then(|v| v.as_str()).filter(|id| !id.is_empty())?;
+    let ok = event.get("status").and_then(|v| v.as_str()) == Some("completed");
+    let summary = event.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+    Some((tool_use_id, ok, summary))
 }
 
 /// Whether a whole `assistant` message carries any text part.
@@ -806,12 +943,14 @@ fn tool_events_of(event: &serde_json::Value, turn_id: &str) -> Vec<InnerEvent> {
         return Vec::new();
     };
 
+    let parent = parent_of(event);
     let mut out = Vec::new();
     for part in parts {
         match part.get("type").and_then(|v| v.as_str()) {
             Some("tool_use") => {
                 let (input, input_truncated) =
                     clip_input(part.get("input").unwrap_or(&serde_json::Value::Null));
+                let name = part.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
                 out.push(InnerEvent::ConversationToolCall(
                     super::protocol::ConversationToolCall {
                         conversation_id: String::new(),
@@ -824,14 +963,12 @@ fn tool_events_of(event: &serde_json::Value, turn_id: &str) -> Vec<InnerEvent> {
                             .and_then(|v| v.as_str())
                             .unwrap_or_default()
                             .to_string(),
-                        name: part
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("tool")
-                            .to_string(),
+                        name: name.to_string(),
                         input,
                         input_truncated,
                         source: None,
+                        subagent: SUBAGENT_LAUNCHERS.contains(&name),
+                        parent_tool_use_id: parent.clone(),
                     },
                 ));
             }
@@ -919,6 +1056,8 @@ fn codex_tool_events(event: &serde_json::Value, turn_id: &str) -> Vec<InnerEvent
                 input,
                 input_truncated,
                 source: None,
+                subagent: false,
+                parent_tool_use_id: None,
             },
         )]
     };
@@ -2012,6 +2151,138 @@ mod tests {
         assert_eq!(text_of(&serde_json::json!({ "type": "result" })), None);
     }
 
+    /// One Claude Code line through the bridge, on a turn already open.
+    fn line(bridge: &Bridge, event: serde_json::Value) -> Vec<InnerEvent> {
+        bridge.absorb(&session_event(sessions::EVENT_SESSION_EVENT, serde_json::json!({ "event": event })))
+    }
+
+    fn open_turn(bridge: &Bridge) {
+        bridge.absorb(&session_event(sessions::EVENT_SESSION_UPDATE, serde_json::json!({ "status": "running" })));
+    }
+
+    /// The shapes Claude Code 2.1.332 sends for a sub-agent started in the background (ids made up).
+    fn launcher() -> serde_json::Value {
+        serde_json::json!({ "type": "assistant", "parent_tool_use_id": null, "message": { "content": [{
+            "type": "tool_use", "id": "toolu_L", "name": "Agent",
+            "input": { "description": "Read two files", "subagent_type": "general-purpose", "prompt": "Read a.txt and b.txt." }
+        }] } })
+    }
+
+    fn launch_receipt() -> serde_json::Value {
+        serde_json::json!({ "type": "user", "parent_tool_use_id": null,
+            "tool_use_result": { "isAsync": true, "status": "async_launched", "agentId": "a1", "outputFile": "/tmp/x/tasks/a1.output" },
+            "message": { "content": [{ "type": "tool_result", "tool_use_id": "toolu_L",
+                "content": [{ "type": "text", "text": "Async agent launched successfully.\nagentId: a1\noutput_file: /tmp/x/tasks/a1.output" }] }] } })
+    }
+
+    fn notification(tool_use_id: &str, status: &str, summary: &str) -> serde_json::Value {
+        serde_json::json!({ "type": "system", "subtype": "task_notification", "task_id": "a1", "tool_use_id": tool_use_id,
+            "status": status, "summary": summary, "output_file": "/tmp/x/tasks/a1.output" })
+    }
+
+    /// Everything a sub-agent does carries the call that started it, and that call is marked as a
+    /// launcher, so the page can draw the work under it instead of in the main agent's answer.
+    #[test]
+    fn a_sub_agents_calls_and_text_carry_the_call_that_started_it() {
+        let (_ctx, bridge) = bridge();
+        open_turn(&bridge);
+        let started = line(&bridge, launcher());
+        let [InnerEvent::ConversationToolCall(call)] = &started[..] else { panic!("{started:?}") };
+        assert!(call.subagent, "the launcher is marked");
+        assert_eq!(call.parent_tool_use_id, None);
+        assert_eq!(call.input["description"], "Read two files");
+
+        let nested = line(&bridge, serde_json::json!({ "type": "assistant", "parent_tool_use_id": "toolu_L", "agent_id": "a1",
+            "message": { "content": [{ "type": "tool_use", "id": "toolu_R", "name": "Read", "input": { "file_path": "a.txt" } }] } }));
+        let [InnerEvent::ConversationToolCall(call)] = &nested[..] else { panic!("{nested:?}") };
+        assert_eq!(call.parent_tool_use_id.as_deref(), Some("toolu_L"));
+        assert!(!call.subagent);
+
+        // The main agent streamed its own answer; the sub-agent's whole message is still its own
+        // text, not a repeat of that stream.
+        line(&bridge, serde_json::json!({ "type": "stream_event", "event": { "delta": { "text": "It is reading." } } }));
+        let report = line(&bridge, serde_json::json!({ "type": "assistant", "parent_tool_use_id": "toolu_L",
+            "message": { "content": [{ "type": "text", "text": "a.txt says alpha." }] } }));
+        let [InnerEvent::ConversationDelta(delta)] = &report[..] else { panic!("the sub-agent's text was dropped: {report:?}") };
+        assert_eq!(delta.parent_tool_use_id.as_deref(), Some("toolu_L"));
+        assert_eq!(delta.text_delta, "a.txt says alpha.");
+
+        // Negative control: the main agent's own whole message after its stream is still a repeat.
+        let again = line(&bridge, serde_json::json!({ "type": "assistant", "parent_tool_use_id": null,
+            "message": { "content": [{ "type": "text", "text": "It is reading." }] } }));
+        assert!(again.is_empty(), "{again:?}");
+    }
+
+    /// The result a background launch gets at once is the CLI's word to its model — a local path,
+    /// and nothing finished — so it is held back; the CLI's notification that the sub-agent ended is
+    /// the launcher's result, `ok` only when it completed.
+    #[test]
+    fn a_background_sub_agents_result_is_its_notification_and_not_the_launch_receipt() {
+        for (status, ok) in [("completed", true), ("failed", false), ("stopped", false)] {
+            let (_ctx, bridge) = bridge();
+            open_turn(&bridge);
+            line(&bridge, launcher());
+            assert!(line(&bridge, launch_receipt()).is_empty(), "the launch receipt is not a result");
+
+            let ended = line(&bridge, notification("toolu_L", status, "a.txt says alpha."));
+            let [InnerEvent::ConversationToolResult(result)] = &ended[..] else { panic!("{status}: {ended:?}") };
+            assert_eq!(result.tool_use_id, "toolu_L");
+            assert_eq!(result.ok, ok, "{status}");
+            assert_eq!(result.text, "a.txt says alpha.");
+            assert_eq!(result.conversation_id, CONV);
+            assert!(!serde_json::to_string(&ended[0]).unwrap().contains("/tmp/x"), "no local path travels");
+
+            // Reported once: the same notification again is nothing.
+            assert!(line(&bridge, notification("toolu_L", status, "again")).is_empty());
+        }
+    }
+
+    /// A launch that ran in the foreground (or an older CLI's) has no `isAsync`: its result is the
+    /// sub-agent's report, forwarded as any result is — and a notification for a task nobody is
+    /// waiting on, such as a background shell whose call already has its result, is nothing.
+    #[test]
+    fn a_foreground_launchers_result_goes_through_and_a_shells_notification_is_nothing() {
+        let (_ctx, bridge) = bridge();
+        open_turn(&bridge);
+        line(&bridge, launcher());
+        let result = line(&bridge, serde_json::json!({ "type": "user", "parent_tool_use_id": null,
+            "message": { "content": [{ "type": "tool_result", "tool_use_id": "toolu_L", "content": "a.txt says alpha." }] } }));
+        let [InnerEvent::ConversationToolResult(result)] = &result[..] else { panic!("{result:?}") };
+        assert_eq!(result.text, "a.txt says alpha.");
+        assert!(line(&bridge, notification("toolu_L", "completed", "a.txt says alpha.")).is_empty(), "answered already");
+        assert!(line(&bridge, notification("toolu_B", "completed", "Background command finished")).is_empty());
+    }
+
+    /// Claude Code 2.1.271 and later, in auto mode, send a sub-agent's final report as a
+    /// `SubagentHandback` call: that is the sub-agent's text, and neither the call nor the CLI's
+    /// acknowledgement of it is a row.
+    #[test]
+    fn a_sub_agents_hand_back_is_its_text_and_not_a_call() {
+        let (_ctx, bridge) = bridge();
+        open_turn(&bridge);
+        let handed = line(&bridge, serde_json::json!({ "type": "assistant", "parent_tool_use_id": "toolu_L",
+            "message": { "content": [{ "type": "tool_use", "id": "toolu_H", "name": "SubagentHandback", "input": { "message": "Both files read." } }] } }));
+        let [InnerEvent::ConversationDelta(delta)] = &handed[..] else { panic!("{handed:?}") };
+        assert_eq!(delta.text_delta, "Both files read.");
+        assert_eq!(delta.channel, "assistant");
+        assert_eq!(delta.parent_tool_use_id.as_deref(), Some("toolu_L"));
+        let acknowledged = line(&bridge, serde_json::json!({ "type": "user", "parent_tool_use_id": "toolu_L",
+            "message": { "content": [{ "type": "tool_result", "tool_use_id": "toolu_H", "content": "Handed back." }] } }));
+        assert!(acknowledged.is_empty(), "{acknowledged:?}");
+    }
+
+    /// A one-shot conversation records its answer itself and drops the session's text — but a
+    /// sub-agent's text is the process, not the answer, and goes through like a call.
+    #[test]
+    fn a_oneshot_conversation_keeps_a_sub_agents_text() {
+        let (_ctx, bridge) = bridge_of_kind("oneshot");
+        let main = line(&bridge, serde_json::json!({ "type": "assistant", "message": { "content": [{ "type": "text", "text": "Done." }] } }));
+        assert!(main.is_empty());
+        let nested = line(&bridge, serde_json::json!({ "type": "assistant", "parent_tool_use_id": "toolu_L",
+            "message": { "content": [{ "type": "text", "text": "a.txt says alpha." }] } }));
+        assert!(matches!(&nested[..], [InnerEvent::ConversationDelta(d)] if d.parent_tool_use_id.as_deref() == Some("toolu_L")), "{nested:?}");
+    }
+
     /// Plan P4 §1.7: a call to this launch's own server reads as the host's tool, by the host's
     /// name, on every runner; another server's tool and a look-alike keep their names.
     #[test]
@@ -2019,7 +2290,7 @@ mod tests {
         let call = |name: &str| {
             InnerEvent::ConversationToolCall(crate::runtime::protocol::ConversationToolCall {
                 conversation_id: String::new(), generation: 0, seq: 0, emitted_at_ms: 0, turn_id: "turn_1".into(),
-                tool_use_id: "t".into(), name: name.into(), input: serde_json::json!({}), input_truncated: false, source: None,
+                tool_use_id: "t".into(), name: name.into(), input: serde_json::json!({}), input_truncated: false, source: None, subagent: false, parent_tool_use_id: None,
             })
         };
         let alias = "ari-1a2b3c4d";

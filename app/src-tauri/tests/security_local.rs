@@ -1949,6 +1949,7 @@ fn delta(text: &str) -> InnerEvent {
             channel: "assistant".into(),
             text_delta: text.into(),
             from_app: false,
+            parent_tool_use_id: None,
         },
     )
 }
