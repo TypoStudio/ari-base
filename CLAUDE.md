@@ -70,6 +70,7 @@ Every product identifier comes from this file. After a change run `yarn gen:taur
 - On macOS windows are tabs, in two groups that never mix (`shell/tabs.rs`): the app's windows (`notes`, and `notes-2`… from "New Notes Tab", ⌘T) and the agent module's windows (conversations, settings, activity log). Conversations and settings are always two tabs of one window.
 - The feature's window has no app bar, conversation list, runner guide or `APP_NAV`; those belong to the agent module's windows.
 - An app window opens only its own page. The screen background is the grey canvas (theme body); cards and panels are surfaces.
+- The conversation window (`AgentChatWindow`, `packages/agent-ui`) is laid out as Astryx's AI chat template (`ai-chat`): Astryx's message list, bubbles, tool-call lists and composer on the transcript's own scroller (not `ChatLayout` — `StickToBottom` is the only follower), each turn of the agent one message under one avatar, and a panel at the side for what the conversation made (`artifacts`, `onReadArtifact`; default `localDocuments` — the Markdown and text files the agent wrote). Developer guide §6.3, "What a conversation made".
 
 ## The notes sample: editing a note with the agent
 
@@ -100,6 +101,7 @@ Groups are in `base/command_names.rs`; a test holds each capability file equal t
 | `main`, `server-*` (`servers`) | `PICKER`, `AGENT_LOCAL`, `UI_BOOT`; `STANDALONE_PAGE`, `STANDALONE_ENTRY` with `standalone`; `CONNECTED_SERVER` for one connected origin |
 
 - `SUBJECT_CHAT` (`subject_chat`) reads and changes any subject's conversation id and work-folder key; it is not bound to the window's subject.
+- `SUBJECT_CHAT` also holds `conversation_document`: a Markdown or text file (`.md`, `.markdown`, `.mdx`, `.txt`, at most 1 MiB) inside the folder a conversation of the app's own works in, as it is on disk now — for the artifact panel beside a conversation. The folder is derived at the call, as at a spawn (`sandbox::conversation_cwd`); the path is resolved as a folder tool's is; a conversation that does not exist has no folder (`toolhost/folder.rs` `conversation_document`).
 - The notes window uses its agent connection only to keep the note read-only while the agent works, and for `registerFolder` and `removeFolder` on its own subject.
 
 ## Optional modules

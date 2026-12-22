@@ -109,6 +109,8 @@ export function Chat({ api }: { api: AppApi }) {
             agent={api.agent}
             topic={topic}
             formatError={(e) => errorText(e, lang === 'ko')}
+            // A document the agent wrote opens over this window, read from its folder as it is now.
+            onReadArtifact={(artifact) => api.readConversationDocument(topic.id, artifact.path ?? '')}
             // The window grows with the message box, so the transcript keeps its height. A refusal
             // leaves the window as it is: the box scrolls as it would anyway.
             onGrow={(extra) => void api.growChatWindow(extra).catch(() => {})}

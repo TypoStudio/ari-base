@@ -755,6 +755,8 @@ export function createFakeApi(
     // A retarget opens nothing: a chat page already handed a call hears it as an event marked
     // `retarget`, and takes it only while it shows that subject.
     subjectChat: async () => { throw new Error('subject_unsupported') },
+    // No folder behind a pretend conversation: the panel shows what the conversation carried.
+    readConversationDocument: async () => { throw new Error('document_not_found') },
     openChat: async (chat, retarget = false) => {
       record('openChat', retarget ? { ...chat, retarget: true } : chat)
       if (retarget) {

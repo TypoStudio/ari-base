@@ -454,6 +454,7 @@ pub fn run() {
             // The chat window's page growing its window with its message box. Who may call it: `command_names::CHAT_WINDOW`.
             shell::app_windows::chat_window_grow,
             shell::app_windows::subject_chat,
+            shell::app_windows::conversation_document,
             // The runner guide's page (`shell::runner_guide`). Who may call them: `command_names::RUNNER_GUIDE`.
             shell::runner_guide::runner_guide_close,
             // The setup window's (`agent_setup`), the same page's.

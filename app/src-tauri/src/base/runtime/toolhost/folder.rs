@@ -141,6 +141,94 @@ pub(crate) async fn folder_of(ctx: &dyn crate::runtime::RuntimeContext, caller: 
     crate::runtime::sandbox::root_for(ctx, caller.origin, &workspace).await.ok()
 }
 
+// ---- a conversation's documents, for the person's eyes
+
+/// The most of a document the conversation window is given: longer ones come cut, and say so.
+pub(crate) const DOCUMENT_BYTES: usize = 1024 * 1024;
+
+/// A document as the conversation window's panel shows it.
+#[derive(Debug, serde::Serialize)]
+pub struct Document {
+    pub text: String,
+    /// Only the start: the file is longer than [`DOCUMENT_BYTES`].
+    pub partial: bool,
+}
+
+/// Whether `path` names a document: Markdown or plain text, by its name. The only files
+/// [`conversation_document`] reads — not source, not configuration, not a key.
+pub(crate) fn is_document(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase();
+    [".md", ".markdown", ".mdx", ".txt"].iter().any(|ext| name.len() > ext.len() && name.ends_with(ext))
+}
+
+/// The document at `path` in the folder the conversation works in, as it is now — what the panel
+/// beside a conversation shows of a file its agent wrote. This is a read for the person, not a
+/// tool: nothing a model asks reaches it.
+///
+/// The folder is the one the conversation's child is started in, derived now as at every spawn
+/// ([`sandbox::conversation_cwd`]): its work folder, the app's default folder, or its rule's. The
+/// path is resolved as a tool's is ([`locate`]) — inside that folder, whatever links it goes
+/// through — and must name a document both as given and as resolved, so a link called `a.md` to
+/// something else reads nothing. A failure is a short code, never a path.
+pub(crate) async fn conversation_document(
+    ctx: &dyn crate::runtime::RuntimeContext,
+    origin: &str,
+    conversation_id: &str,
+    path: &str,
+) -> Result<Document, &'static str> {
+    if !is_document(path) {
+        return Err("not_a_document");
+    }
+    // A conversation there is, with a start record that reads: one that is missing has no folder —
+    // not the default one.
+    let start = {
+        let storage = ctx.storage().map_err(|_| "document_no_conversation")?;
+        crate::runtime::conversations::load_start_strict_in(&storage, origin, conversation_id)
+            .map_err(|_| "document_no_conversation")?
+            .ok_or("document_no_conversation")?
+    };
+    let rule = ctx.session_rule(origin, start.context.as_ref());
+    let root = crate::runtime::sandbox::conversation_cwd(ctx, origin, start.workspace().as_deref(), &rule).await.map_err(|_| "document_no_folder")?;
+    read_document(&root, path)
+}
+
+/// [`conversation_document`] in a folder already derived. `root` is canonical.
+fn read_document(root: &Path, path: &str) -> Result<Document, &'static str> {
+    use std::io::Read;
+    if !is_document(path) {
+        return Err("not_a_document");
+    }
+    let at = locate(root, Some(path), false).map_err(|_| "document_outside_folder")?;
+    if !at.exists || at.full.is_dir() {
+        return Err("document_not_found");
+    }
+    if !is_document(&at.full.to_string_lossy()) {
+        return Err("not_a_document");
+    }
+    let file = open_regular(&at.full, &at.shown).map_err(|_| "document_not_found")?;
+    let mut bytes = Vec::new();
+    file.take(DOCUMENT_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|_| "document_unreadable")?;
+    if looks_binary(&bytes[..bytes.len().min(SNIFF_BYTES)]) {
+        return Err("document_not_text");
+    }
+    let partial = bytes.len() > DOCUMENT_BYTES;
+    bytes.truncate(DOCUMENT_BYTES);
+    let text = match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(e) => {
+            // A cut can land inside a character; anything else that is not UTF-8 is shown as it can be.
+            let valid = e.utf8_error().valid_up_to();
+            let bytes = e.into_bytes();
+            if partial && bytes.len() - valid < 4 {
+                String::from_utf8_lossy(&bytes[..valid]).into_owned()
+            } else {
+                String::from_utf8_lossy(&bytes).into_owned()
+            }
+        }
+    };
+    Ok(Document { text, partial })
+}
+
 /// The six tools as offered. Each is admitted like any host's, so a schema outside the subset
 /// would show here in a test rather than be offered unchecked.
 pub(crate) fn specs() -> Vec<ToolSpec> {
@@ -1531,6 +1619,74 @@ mod tests {
         assert_eq!(again.old_text.as_deref(), Some("# Guide\n"));
         assert!(write_file(&root, &json!({ "path": "src", "content": "x" }), true).is_err(), "a folder is not replaced");
         assert!(write_file(&root, &json!({ "path": ".git/HEAD", "content": "x" }), true).is_err());
+    }
+
+    #[test]
+    fn a_document_is_read_whole_from_inside_the_folder_and_nothing_else_is() {
+        let (_dir, root) = project();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/plan.md"), "# 계획\n\n본문\n").unwrap();
+        fs::write(root.join("PLAIN.TXT"), "as typed").unwrap();
+        // By a relative path, and by the absolute one a CLI agent names.
+        let read = read_document(&root, "docs/plan.md").unwrap();
+        assert_eq!((read.text.as_str(), read.partial), ("# 계획\n\n본문\n", false));
+        assert_eq!(read_document(&root, &root.join("docs/plan.md").display().to_string()).unwrap().text, "# 계획\n\n본문\n");
+        assert_eq!(read_document(&root, "PLAIN.TXT").unwrap().text, "as typed");
+        // Not a document by its name: source, configuration, a name that only starts like one.
+        for path in ["src/main.rs", "README.md.bak", ".env", "md", ".md", "docs"] {
+            assert_eq!(read_document(&root, path).unwrap_err(), "not_a_document", "{path}");
+        }
+        assert_eq!(read_document(&root, "docs/none.md").unwrap_err(), "document_not_found");
+        fs::create_dir_all(root.join("folder.md")).unwrap();
+        assert_eq!(read_document(&root, "folder.md").unwrap_err(), "document_not_found");
+        // Outside the folder, however it is spelled.
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().canonicalize().unwrap().join("secret.md");
+        fs::write(&secret, "no").unwrap();
+        for path in ["../secret.md", "docs/../../secret.md", "~/secret.md", &secret.display().to_string()] {
+            assert_eq!(read_document(&root, path).unwrap_err(), "document_outside_folder", "{path}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_called_a_document_reads_only_a_document_inside_the_folder() {
+        let (_dir, root) = project();
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().canonicalize().unwrap().join("secret.md");
+        fs::write(&secret, "no").unwrap();
+        std::os::unix::fs::symlink(&secret, root.join("out.md")).unwrap();
+        assert_eq!(read_document(&root, "out.md").unwrap_err(), "document_outside_folder");
+        // Inside the folder, but not a document: the name of the link does not make it one.
+        std::os::unix::fs::symlink(root.join("src/main.rs"), root.join("code.md")).unwrap();
+        assert_eq!(read_document(&root, "code.md").unwrap_err(), "not_a_document");
+        fs::write(root.join("real.txt"), "yes").unwrap();
+        std::os::unix::fs::symlink(root.join("real.txt"), root.join("alias.md")).unwrap();
+        assert_eq!(read_document(&root, "alias.md").unwrap().text, "yes");
+    }
+
+    #[test]
+    fn a_long_document_comes_cut_at_a_character_and_a_binary_one_not_at_all() {
+        let (_dir, root) = project();
+        // Three bytes a character, so the cut lands inside one.
+        let long = "가".repeat(DOCUMENT_BYTES / 3 + 10);
+        fs::write(root.join("long.md"), &long).unwrap();
+        let read = read_document(&root, "long.md").unwrap();
+        assert!(read.partial);
+        assert!(read.text.len() <= DOCUMENT_BYTES && read.text.len() > DOCUMENT_BYTES - 3);
+        assert!(long.starts_with(&read.text) && !read.text.contains('\u{fffd}'));
+        let exact = "a".repeat(DOCUMENT_BYTES);
+        fs::write(root.join("exact.md"), &exact).unwrap();
+        assert!(!read_document(&root, "exact.md").unwrap().partial);
+        fs::write(root.join("image.md"), [b'a', 0, b'b']).unwrap();
+        assert_eq!(read_document(&root, "image.md").unwrap_err(), "document_not_text");
+    }
+
+    #[tokio::test]
+    async fn a_document_is_read_only_for_a_conversation_there_is() {
+        let ctx = crate::runtime::test_ctx::InMemoryRuntimeContext::new();
+        assert_eq!(conversation_document(&ctx, crate::runtime::origins::BUNDLED_ORIGIN, "conv_none", "a.md").await.unwrap_err(), "document_no_conversation");
+        assert_eq!(conversation_document(&ctx, crate::runtime::origins::BUNDLED_ORIGIN, "conv_none", "a.rs").await.unwrap_err(), "not_a_document");
     }
 
     #[test]

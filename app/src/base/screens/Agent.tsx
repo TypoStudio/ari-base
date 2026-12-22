@@ -9,6 +9,7 @@ import {
   TargetStatusChip,
   useStoreSnapshot,
   type AttachmentChipView,
+  type ChatArtifact,
   type ChatSessionView,
   type ConversationContext,
   type WorkspaceFolderView,
@@ -430,6 +431,9 @@ function Conversation({
   const target = useStoreSnapshot(api.agent.target)
   const [draft, setDraft] = useState('')
   const [startError, setStartError] = useState<unknown>(null)
+  const lang = useLang()
+  // A document the agent wrote, for the panel beside the conversation: read from its folder as it is now.
+  const readDocument = useCallback((artifact: ChatArtifact) => api.readConversationDocument(id, artifact.path ?? ''), [api, id])
   const [attachments, setAttachments] = useState<Array<AttachmentChipView & { handle?: string }>>([])
   const serial = useRef(0)
   const upload = (files: File[]) => {
@@ -501,6 +505,8 @@ function Conversation({
         runners={[...runners]}
         target={target}
         showTitle
+        onReadArtifact={readDocument}
+        formatError={(e) => errorText(e, lang === 'ko')}
         draft={draft}
         onDraftChange={setDraft}
         canAttach

@@ -248,11 +248,17 @@ export function AgentChatWindow(props: AgentChatWindowProps) {
     ) : null
 
   const compact = props.density === 'compact'
-  // Beside each of the agent's turns: whose agent it is. A small window has no room for it.
-  const avatar = compact ? undefined : (
-    <span className="aui-avatar" aria-hidden="true">
-      {runnerIcon((props.runners ?? []).find((r) => r.id === session.runnerId))}
-    </span>
+  // Beside each of the agent's turns: whose agent it is. A small window has no room for it. The same
+  // element from render to render, so the transcript is not drawn again for a tick of the clock.
+  const runner = (props.runners ?? []).find((r) => r.id === session.runnerId)
+  const avatar = useMemo(
+    () =>
+      compact ? undefined : (
+        <span className="aui-avatar" aria-hidden="true">
+          {runnerIcon(runner)}
+        </span>
+      ),
+    [compact, runner?.kind, runner?.provider],
   )
 
   return (

@@ -8,6 +8,7 @@
   ],
   "permissions": [
     "allow-subject-chat",
+    "allow-conversation-document",
     "allow-agent-window-status",
     "allow-agent-window-attach",
     "allow-agent-loopback-frame",
