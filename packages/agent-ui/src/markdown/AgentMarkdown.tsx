@@ -4,6 +4,7 @@ import { createContext, memo, useContext, useMemo, useState, type ReactNode } fr
 import { Markdown, type MarkdownComponents } from '@astryxdesign/core/Markdown'
 import { Button } from '@astryxdesign/core/Button'
 import { useT } from '../i18n/I18n'
+import { withCjkEmphasis } from './cjkEmphasis'
 import { withHardBreaks } from './hardBreaks'
 import { imageDecision, safeLinkHref, type UrlPolicyContext } from './urlPolicy'
 
@@ -110,7 +111,8 @@ export interface AgentMarkdownProps {
 
 export const AgentMarkdown = memo(function AgentMarkdown({ children, isStreaming, density, hardBreaks, code }: AgentMarkdownProps) {
   const components = useMemo(() => (code ? { ...SAFE_COMPONENTS, code } : SAFE_COMPONENTS), [code])
-  const text = useMemo(() => (hardBreaks ? withHardBreaks(children) : children), [children, hardBreaks])
+  // Bold and italic beside Korean, Chinese or Japanese text close as they were meant to (cjkEmphasis.ts).
+  const text = useMemo(() => withCjkEmphasis(hardBreaks ? withHardBreaks(children) : children), [children, hardBreaks])
   return (
     <Markdown isStreaming={isStreaming} density={density} components={components} autolink="gfm" contentWidth="100%">
       {text}
